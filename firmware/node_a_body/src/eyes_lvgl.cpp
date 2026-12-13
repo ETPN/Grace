@@ -124,6 +124,42 @@ EyeGeometry target_geometry_for(EyeMood mood, uint32_t now_ms) {
             g.brow_angle_r = -180;
             g.radius = 10;
             break;
+        case EyeMood::SAD:
+            g.lh = 58; g.rh = 58;
+            g.lid_top_l = 24; g.lid_top_r = 24;
+            g.brow_angle_l = -180; g.brow_angle_r = 180;
+            g.offset_y = 10; g.radius = 20;
+            break;
+        case EyeMood::FRUSTRATED:
+            g.lw = 68; g.rw = 68; g.lh = 38; g.rh = 38;
+            g.lid_top_l = 18; g.lid_top_r = 18;
+            g.brow_angle_l = 140; g.brow_angle_r = -140;
+            g.offset_x = 2.5f * sinf(now_ms * 0.055f);
+            g.radius = 8;
+            break;
+        case EyeMood::HUNGRY:
+            g.lw = 68; g.rw = 68; g.lh = 76; g.rh = 76;
+            g.lid_top_l = 16; g.lid_top_r = 16;
+            g.brow_angle_l = -130; g.brow_angle_r = 130;
+            g.offset_y = 6.0f + 3.0f * sinf(now_ms * 0.005f);
+            g.radius = 22;
+            break;
+        case EyeMood::LOVE: {
+            float beat = 1.0f + 0.08f * powf(0.5f + 0.5f * sinf(now_ms * 0.009f), 4.0f);
+            g.lw = 72 * beat; g.rw = 72 * beat; g.lh = 56 * beat; g.rh = 56 * beat;
+            g.cheek_lift = 30; g.offset_y = -6; g.radius = 28;
+            break;
+        }
+        case EyeMood::EXCITED:
+            g.lw = 74; g.rw = 74; g.lh = 90; g.rh = 90;
+            g.offset_y = -6.0f + 5.0f * sinf(now_ms * 0.015f);
+            g.radius = 24;
+            break;
+        case EyeMood::CONFUSED:
+            g.lw = 54; g.lh = 46; g.lid_top_l = 16; g.brow_angle_l = -100;
+            g.rw = 74; g.rh = 90;
+            g.offset_x = -4; g.offset_y = -2; g.radius = 16;
+            break;
         case EyeMood::NEUTRAL:
         default:
             break;

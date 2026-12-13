@@ -41,10 +41,16 @@ constexpr int MOOD_LED_COUNT       = 8;
 enum class LocalMood : uint8_t {
     NEUTRAL = 0,
     HAPPY,
+    EXCITED,
+    LOVE,
     CURIOUS,
+    CONFUSED,
     LISTENING,
     SPEAKING,
     SLEEPY,
+    SAD,
+    FRUSTRATED,
+    HUNGRY,
     STARTLED,
     ANGRY,
 };
@@ -131,6 +137,36 @@ void trigger_mood_chirp(LocalMood mood) {
             start_chirp(s, 2);
             break;
         }
+        case LocalMood::SAD: {
+            static const ChirpStep s[] = {{480, 110}, {330, 160}};
+            start_chirp(s, 2);
+            break;
+        }
+        case LocalMood::FRUSTRATED: {
+            static const ChirpStep s[] = {{340, 65}, {260, 65}, {220, 110}};
+            start_chirp(s, 3);
+            break;
+        }
+        case LocalMood::HUNGRY: {
+            static const ChirpStep s[] = {{310, 90}, {240, 90}, {380, 120}};
+            start_chirp(s, 3);
+            break;
+        }
+        case LocalMood::LOVE: {
+            static const ChirpStep s[] = {{880, 70}, {1175, 70}, {1568, 120}};
+            start_chirp(s, 3);
+            break;
+        }
+        case LocalMood::EXCITED: {
+            static const ChirpStep s[] = {{1046, 60}, {1318, 60}, {1975, 110}};
+            start_chirp(s, 3);
+            break;
+        }
+        case LocalMood::CONFUSED: {
+            static const ChirpStep s[] = {{620, 75}, {500, 65}, {940, 110}};
+            start_chirp(s, 3);
+            break;
+        }
         default:
             break;
     }
@@ -190,13 +226,19 @@ float saccade_y = 0.0f;
 
 LocalMood parse_mood(const char* s) {
     if (!s) return LocalMood::NEUTRAL;
-    if (strcmp(s, "happy") == 0)     return LocalMood::HAPPY;
-    if (strcmp(s, "curious") == 0)   return LocalMood::CURIOUS;
-    if (strcmp(s, "listening") == 0) return LocalMood::LISTENING;
-    if (strcmp(s, "speaking") == 0)  return LocalMood::SPEAKING;
-    if (strcmp(s, "sleepy") == 0)    return LocalMood::SLEEPY;
-    if (strcmp(s, "startled") == 0)  return LocalMood::STARTLED;
-    if (strcmp(s, "angry") == 0)     return LocalMood::ANGRY;
+    if (strcmp(s, "happy") == 0)      return LocalMood::HAPPY;
+    if (strcmp(s, "excited") == 0)    return LocalMood::EXCITED;
+    if (strcmp(s, "love") == 0)       return LocalMood::LOVE;
+    if (strcmp(s, "curious") == 0)    return LocalMood::CURIOUS;
+    if (strcmp(s, "confused") == 0)   return LocalMood::CONFUSED;
+    if (strcmp(s, "listening") == 0)  return LocalMood::LISTENING;
+    if (strcmp(s, "speaking") == 0)   return LocalMood::SPEAKING;
+    if (strcmp(s, "sleepy") == 0)     return LocalMood::SLEEPY;
+    if (strcmp(s, "sad") == 0)        return LocalMood::SAD;
+    if (strcmp(s, "frustrated") == 0) return LocalMood::FRUSTRATED;
+    if (strcmp(s, "hungry") == 0)     return LocalMood::HUNGRY;
+    if (strcmp(s, "startled") == 0)   return LocalMood::STARTLED;
+    if (strcmp(s, "angry") == 0)      return LocalMood::ANGRY;
     return LocalMood::NEUTRAL;
 }
 
@@ -239,6 +281,42 @@ EyeGeometry target_geometry_for(LocalMood mood, uint32_t now_ms) {
             g.lw = 66; g.lh = 60; g.rw = 66; g.rh = 60;
             g.lid_top_l = 24; g.lid_top_r = 24;
             g.brow_angle_l = 180; g.brow_angle_r = -180; g.radius = 10;
+            break;
+        case LocalMood::SAD:
+            g.lh = 58; g.rh = 58;
+            g.lid_top_l = 24; g.lid_top_r = 24;
+            g.brow_angle_l = -180; g.brow_angle_r = 180;
+            g.offset_y = 10; g.radius = 20;
+            break;
+        case LocalMood::FRUSTRATED:
+            g.lw = 68; g.rw = 68; g.lh = 38; g.rh = 38;
+            g.lid_top_l = 18; g.lid_top_r = 18;
+            g.brow_angle_l = 140; g.brow_angle_r = -140;
+            g.offset_x = 2.5f * sinf(now_ms * 0.055f);
+            g.radius = 8;
+            break;
+        case LocalMood::HUNGRY:
+            g.lw = 68; g.rw = 68; g.lh = 76; g.rh = 76;
+            g.lid_top_l = 16; g.lid_top_r = 16;
+            g.brow_angle_l = -130; g.brow_angle_r = 130;
+            g.offset_y = 6.0f + 3.0f * sinf(now_ms * 0.005f);
+            g.radius = 22;
+            break;
+        case LocalMood::LOVE: {
+            float beat = 1.0f + 0.08f * powf(0.5f + 0.5f * sinf(now_ms * 0.009f), 4.0f);
+            g.lw = 72 * beat; g.rw = 72 * beat; g.lh = 56 * beat; g.rh = 56 * beat;
+            g.cheek_lift = 30; g.offset_y = -6; g.radius = 28;
+            break;
+        }
+        case LocalMood::EXCITED:
+            g.lw = 74; g.rw = 74; g.lh = 90; g.rh = 90;
+            g.offset_y = -6.0f + 5.0f * sinf(now_ms * 0.015f);
+            g.radius = 24;
+            break;
+        case LocalMood::CONFUSED:
+            g.lw = 54; g.lh = 46; g.lid_top_l = 16; g.brow_angle_l = -100;
+            g.rw = 74; g.rh = 90;
+            g.offset_x = -4; g.offset_y = -2; g.radius = 16;
             break;
         case LocalMood::NEUTRAL:
         default:
@@ -299,6 +377,50 @@ void update_leds(LocalMood mood, uint32_t now_ms) {
                 b = 10;
                 break;
             }
+            case LocalMood::SAD: {
+                float p = 0.25f + 0.45f * (0.5f + 0.5f * sinf(now_ms * 0.002f));
+                r = static_cast<uint8_t>(15 * p);
+                g = static_cast<uint8_t>(60 * p);
+                b = static_cast<uint8_t>(235 * p);
+                break;
+            }
+            case LocalMood::FRUSTRATED: {
+                float p = 0.35f + 0.65f * (0.5f + 0.5f * sinf(now_ms * 0.025f));
+                r = static_cast<uint8_t>(255 * p);
+                g = static_cast<uint8_t>(75 * p);
+                b = 0;
+                break;
+            }
+            case LocalMood::HUNGRY: {
+                float p = 0.2f + 0.8f * (0.5f + 0.5f * sinf(now_ms * 0.007f));
+                if (i < 2) {
+                    r = static_cast<uint8_t>(255 * p);
+                    g = static_cast<uint8_t>(65 * p);
+                } else {
+                    r = 14; g = 4;
+                }
+                break;
+            }
+            case LocalMood::LOVE: {
+                float p = 0.35f + 0.65f * powf(0.5f + 0.5f * sinf(now_ms * 0.009f), 4.0f);
+                r = static_cast<uint8_t>(255 * p);
+                g = static_cast<uint8_t>(35 * p);
+                b = static_cast<uint8_t>(145 * p);
+                break;
+            }
+            case LocalMood::EXCITED: {
+                float v = 0.5f + 0.5f * sinf(now_ms * 0.012f + i * 0.6f);
+                r = static_cast<uint8_t>(255 * v);
+                g = static_cast<uint8_t>(170 + 85 * (1.0f - v));
+                b = static_cast<uint8_t>(220 * (1.0f - v));
+                break;
+            }
+            case LocalMood::CONFUSED: {
+                bool alt = (((now_ms / 280U) + i) % 2U) == 0U;
+                if (alt) { g = 180; b = 200; }
+                else     { r = 140; g = 40; b = 220; }
+                break;
+            }
             case LocalMood::NEUTRAL:
             default: {
                 float br = 0.35f + 0.45f * (0.5f + 0.5f * sinf(now_ms * 0.003f));
@@ -327,6 +449,11 @@ void update_leds(LocalMood mood, uint32_t now_ms) {
         ob_r = static_cast<uint8_t>(20 * p);
         ob_g = static_cast<uint8_t>(255 * p);
         ob_b = static_cast<uint8_t>(220 * p);
+    } else if (mood == LocalMood::HUNGRY) {
+        float p = 0.25f + 0.75f * (0.5f + 0.5f * sinf(now_ms * 0.007f));
+        ob_r = static_cast<uint8_t>(255 * p);
+        ob_g = static_cast<uint8_t>(65 * p);
+        ob_b = 0;
     }
     onboard_led.setPixelColor(0, onboard_led.Color(ob_r, ob_g, ob_b));
     onboard_led.show();

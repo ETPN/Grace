@@ -39,7 +39,13 @@ void task_pet_bt(void* param) {
         }
 
         if (mode == RobotMode::OFFLINE_PET) {
-            // Sleepy when battery is low (ignoring 0V USB-only bench test) or idle > 2 min
+            // Hungry (<20% LiPo) or sleepy (idle > 2 min)
+            float cell_v = (vbat > 5.0f) ? (vbat * 0.5f) : vbat;
+            if (vbat > 1.0f && cell_v < 3.55f) {
+                eyes_set_mood(EyeMood::HUNGRY, 2500);
+                vTaskDelay(pdMS_TO_TICKS(500));
+                continue;
+            }
             if ((vbat > 1.0f && vbat < LOW_BATTERY_V) ||
                 (now - last_interact > IDLE_SLEEPY_MS)) {
                 eyes_set_mood(EyeMood::SLEEPY, 2000);

@@ -1,9 +1,95 @@
 @echo off
-setlocal
-cd /d "%~dp0"
+setlocal EnableExtensions
+title Grace Companion Hub
+
+set "SCRIPT_DIR=%~dp0"
+if "%SCRIPT_DIR:~-1%"=="\" set "SCRIPT_DIR=%SCRIPT_DIR:~0,-1%"
+
+if exist "%SCRIPT_DIR%\relay\server.py" (
+    set "APP_DIR=%SCRIPT_DIR%"
+) else (
+    set "APP_DIR=%LOCALAPPDATA%\GraceCompanion"
+)
+
+if not exist "%APP_DIR%\relay\server.py" (
+    echo ========================================================
+    echo   First-Time Setup: Downloading Grace Companion...
+    echo ========================================================
+    if not exist "%APP_DIR%" mkdir "%APP_DIR%"
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "$zip = Join-Path $env:TEMP 'grace_companion.zip'; $tmp = Join-Path $env:TEMP 'grace_companion_extract'; if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }; Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/ETPN/WannaBeVector/archive/refs/heads/main.zip' -OutFile $zip; Expand-Archive -Path $zip -DestinationPath $tmp -Force; $src = Join-Path $tmp 'WannaBeVector-main\relay'; $dst = Join-Path $env:LOCALAPPDATA 'GraceCompanion\relay'; if (-not (Test-Path $dst)) { New-Item -ItemType Directory -Path $dst -Force | Out-Null }; Copy-Item -Path (Join-Path $src '*') -Destination $dst -Recurse -Force; Remove-Item $zip -Force -ErrorAction SilentlyContinue; Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue"
+    if not exist "%APP_DIR%\relay\server.py" (
+        echo.
+        echo [ERROR] Could not download Grace Companion. Check your internet connection and try again.
+        pause
+        exit /b 1
+    )
+)
+
+set "PY_CMD="
+py -3 -c "import sys" >nul 2>&1
+if %errorlevel%==0 set "PY_CMD=py -3"
+if "%PY_CMD%"=="" (
+    python -c "import sys" >nul 2>&1
+    if %errorlevel%==0 set "PY_CMD=python"
+)
+
+if "%PY_CMD%"=="" (
+    echo ========================================================
+    echo   Python 3 is required. Installing automatically...
+    echo ========================================================
+    where winget >nul 2>&1
+    if %errorlevel%==0 (
+        winget install -e --id Python.Python.3.12 --accept-package-agreements --accept-source-agreements
+        py -3 -c "import sys" >nul 2>&1
+        if %errorlevel%==0 set "PY_CMD=py -3"
+    )
+)
+
+if "%PY_CMD%"=="" (
+    echo.
+    echo [ERROR] Python 3 was not found. Please install it from https://www.python.org/downloads/
+    echo         ^(Check "Add python.exe to PATH"^) and then run this file again.
+    pause
+    exit /b 1
+)
+
+if not exist "%APP_DIR%\.venv\Scripts\python.exe" (
+    echo Creating local Python environment...
+    %PY_CMD% -m venv "%APP_DIR%\.venv"
+    if errorlevel 1 (
+        echo [ERROR] Failed to create virtual environment in "%APP_DIR%\.venv".
+        pause
+        exit /b 1
+    )
+)
+
+if not exist "%APP_DIR%\.venv\.grace_deps_ok" (
+    echo Installing Grace Companion packages ^(one-time setup^)...
+    "%APP_DIR%\.venv\Scripts\python.exe" -m pip install -q --upgrade pip
+    "%APP_DIR%\.venv\Scripts\pip.exe" install -q -r "%APP_DIR%\relay\requirements.txt"
+    if errorlevel 1 (
+        echo [ERROR] Failed to install dependencies. Check your internet connection and try again.
+        pause
+        exit /b 1
+    )
+    echo ok>"%APP_DIR%\.venv\.grace_deps_ok"
+)
 
 for /f "usebackq delims=" %%i in (`powershell -NoProfile -Command "(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceAlias -notmatch 'Loopback|vEthernet' -and $_.IPAddress -notlike '169.254.*' } | Select-Object -First 1 -ExpandProperty IPAddress)"`) do set "LAN_IP=%%i"
 if "%LAN_IP%"=="" set "LAN_IP=<your-PC-IP>"
+
+powershell -NoProfile -Command "try { $r = Invoke-WebRequest -Uri 'http://127.0.0.1:8080/api/status' -UseBasicParsing -TimeoutSec 1; exit 0 } catch { exit 1 }" >nul 2>&1
+if %errorlevel%==0 (
+    echo ========================================================
+    echo   Grace Companion Hub is already running!
+    echo ========================================================
+    echo   Opening Dashboard:         http://localhost:8080
+    echo   Enter this IP in Grace:    %LAN_IP%
+    echo ========================================================
+    start "" "http://localhost:8080"
+    timeout /t 3 >nul
+    exit /b 0
+)
 
 echo ========================================================
 echo   Grace Companion Hub
@@ -15,10 +101,8 @@ echo   Spotify, or live voice.
 echo ========================================================
 echo.
 
-if exist ".venv\Scripts\python.exe" (
-    ".venv\Scripts\python.exe" relay\server.py
-) else (
-    python relay\server.py
-)
+cd /d "%APP_DIR%"
+start "" /b powershell -NoProfile -Command "Start-Sleep 2; Start-Process 'http://localhost:8080'"
+"%APP_DIR%\.venv\Scripts\python.exe" "%APP_DIR%\relay\server.py"
 
 pause

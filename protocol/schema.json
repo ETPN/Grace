@@ -44,10 +44,16 @@
       "enum": [
         "neutral",
         "happy",
+        "excited",
+        "love",
         "curious",
+        "confused",
         "listening",
         "speaking",
         "sleepy",
+        "sad",
+        "frustrated",
+        "hungry",
         "startled",
         "angry"
       ]

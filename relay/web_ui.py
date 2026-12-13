@@ -392,7 +392,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   </div>
 
   <script>
-    const MOODS = ["neutral","happy","curious","listening","speaking","sleepy","startled","angry"];
+    const MOODS = ["neutral","happy","excited","love","curious","confused","listening","speaking","sleepy","sad","frustrated","hungry","startled","angry"];
     const AI_HINTS = {
       gemini_live: "Get a free Gemini key in Google AI Studio (aistudio.google.com).",
       openai_realtime: "Create an API key in your OpenAI Platform dashboard.",

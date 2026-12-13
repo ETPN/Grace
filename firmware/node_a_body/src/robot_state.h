@@ -8,10 +8,16 @@
 enum class EyeMood : uint8_t {
     NEUTRAL = 0,
     HAPPY,
+    EXCITED,
+    LOVE,
     CURIOUS,
+    CONFUSED,
     LISTENING,
     SPEAKING,
     SLEEPY,
+    SAD,
+    FRUSTRATED,
+    HUNGRY,
     STARTLED,
     ANGRY
 };
@@ -82,12 +88,18 @@ inline const char* robot_mode_str(RobotMode mode) {
 
 inline EyeMood parse_eye_mood(const char* name) {
     if (!name) return EyeMood::NEUTRAL;
-    if (strcmp(name, "happy") == 0)     return EyeMood::HAPPY;
-    if (strcmp(name, "curious") == 0)   return EyeMood::CURIOUS;
-    if (strcmp(name, "listening") == 0) return EyeMood::LISTENING;
-    if (strcmp(name, "speaking") == 0)  return EyeMood::SPEAKING;
-    if (strcmp(name, "sleepy") == 0)    return EyeMood::SLEEPY;
-    if (strcmp(name, "startled") == 0)  return EyeMood::STARTLED;
-    if (strcmp(name, "angry") == 0)     return EyeMood::ANGRY;
+    if (strcmp(name, "happy") == 0)      return EyeMood::HAPPY;
+    if (strcmp(name, "excited") == 0)    return EyeMood::EXCITED;
+    if (strcmp(name, "love") == 0)       return EyeMood::LOVE;
+    if (strcmp(name, "curious") == 0)    return EyeMood::CURIOUS;
+    if (strcmp(name, "confused") == 0)   return EyeMood::CONFUSED;
+    if (strcmp(name, "listening") == 0)  return EyeMood::LISTENING;
+    if (strcmp(name, "speaking") == 0)   return EyeMood::SPEAKING;
+    if (strcmp(name, "sleepy") == 0)     return EyeMood::SLEEPY;
+    if (strcmp(name, "sad") == 0)        return EyeMood::SAD;
+    if (strcmp(name, "frustrated") == 0) return EyeMood::FRUSTRATED;
+    if (strcmp(name, "hungry") == 0)     return EyeMood::HUNGRY;
+    if (strcmp(name, "startled") == 0)   return EyeMood::STARTLED;
+    if (strcmp(name, "angry") == 0)      return EyeMood::ANGRY;
     return EyeMood::NEUTRAL;
 }

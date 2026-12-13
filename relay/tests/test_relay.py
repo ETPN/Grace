@@ -760,3 +760,14 @@ async def test_text_reply_sends_say_command() -> None:
                 "op": "say",
                 "text": "Hello from Grace! Line 2",
             }
+
+
+def test_extended_moods_match_schema() -> None:
+    schema = json.loads((ROOT_DIR / "protocol" / "schema.json").read_text(encoding="utf-8"))
+    schema_moods = set(schema["$defs"]["mood_enum"]["enum"])
+    assert {"sad", "frustrated", "hungry", "love", "excited", "confused"}.issubset(schema_moods)
+    seq = iter(range(1, 20))
+    for mood in ("sad", "frustrated", "hungry", "love", "excited", "confused"):
+        cmds = translate_tool_call("set_expression", {"mood": mood}, lambda: next(seq))
+        assert cmds[0]["op"] == "emote"
+        assert cmds[0]["val"] == mood

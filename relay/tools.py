@@ -10,16 +10,35 @@ ALLOWED_MOODS = frozenset(
     {
         "neutral",
         "happy",
+        "excited",
+        "love",
         "curious",
+        "confused",
         "listening",
         "speaking",
         "sleepy",
+        "sad",
+        "frustrated",
+        "hungry",
         "startled",
         "angry",
     }
 )
 
-TOOL_MOODS = ["neutral", "happy", "curious", "sleepy", "startled", "angry"]
+TOOL_MOODS = [
+    "neutral",
+    "happy",
+    "excited",
+    "love",
+    "curious",
+    "confused",
+    "sleepy",
+    "sad",
+    "frustrated",
+    "hungry",
+    "startled",
+    "angry",
+]
 
 SPEED_MIN = -255
 SPEED_MAX = 255

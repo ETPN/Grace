@@ -268,7 +268,7 @@ summary{cursor:pointer;font-size:12px;color:var(--m)}
   </div>
 </div>
 <script>
-const M=["neutral","happy","curious","listening","speaking","sleepy","startled","angry"];
+const M=["neutral","happy","excited","love","curious","confused","listening","speaking","sleepy","sad","frustrated","hungry","startled","angry"];
 const mBtns=[];
 function drawMoods(){mBtns.forEach(x=>x.b.className=x.m===curMood?"on":"");}
 let curMood="neutral",msvc="ytmusic",mbr="chrome",mout="robot",rsta="lofi",musTab="free",ytAuthOk=false,spAuthOk=false;
@@ -833,5 +833,14 @@ void setup_portal_update_node_a_stat(const char* line) {
     if (strcmp(doc["t"] | "", "stat") == 0) {
         last_vbat = doc["vbat"] | 0.0f;
         last_node_a_mode = doc["mode"] | "OFFLINE";
+        if (last_vbat > 0.5f) {
+            float cell_v = (last_vbat > 5.0f) ? (last_vbat * 0.5f) : last_vbat;
+            static uint32_t last_hungry_ms = 0;
+            uint32_t now = millis();
+            if (cell_v < 3.55f && (now - last_hungry_ms) >= 15000U) {
+                last_hungry_ms = now;
+                local_eyes_set_mood("hungry", 5000);
+            }
+        }
     }
 }

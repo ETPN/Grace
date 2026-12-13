@@ -2,6 +2,8 @@
 
 Dual-ESP32 desktop robot (named in honor of U.S. Navy Rear Admiral Grace Hopper) with LVGL procedural eyes, hardware cliff/pickup reflexes, OV2640 vision, I2S audio, and a pluggable multi-provider AI WebSocket relay.
 
+> **Quick Start — Grace Companion (Windows):** Download [`Start Grace Companion.bat`](https://raw.githubusercontent.com/ETPN/WannaBeVector/main/Start%20Grace%20Companion.bat) to any folder (even `Downloads`) and double-click it — it automatically downloads the Companion app, installs dependencies, opens `http://localhost:8080`, and shows your PC's IP for Grace.
+
 ## Hardware BOM (Exact Parts Used)
 
 | Role | Exact Part | Link |

@@ -91,6 +91,52 @@ void mood_leds_update(EyeMood mood) {
             }
             break;
         }
+        case EyeMood::SAD: {
+            float p = 0.25f + 0.45f * (0.5f + 0.5f * sinf(now * 0.002f));
+            for (uint8_t i = 0; i < MOOD_LED_COUNT; ++i) {
+                strip.setPixelColor(i, rgb_scaled(15, 60, 235, p));
+            }
+            break;
+        }
+        case EyeMood::FRUSTRATED: {
+            float p = 0.35f + 0.65f * (0.5f + 0.5f * sinf(now * 0.025f));
+            for (uint8_t i = 0; i < MOOD_LED_COUNT; ++i) {
+                strip.setPixelColor(i, rgb_scaled(255, 75, 0, p));
+            }
+            break;
+        }
+        case EyeMood::HUNGRY: {
+            float p = 0.2f + 0.8f * (0.5f + 0.5f * sinf(now * 0.007f));
+            for (uint8_t i = 0; i < MOOD_LED_COUNT; ++i) {
+                strip.setPixelColor(i, (i < 2) ? rgb_scaled(255, 65, 0, p) : strip.Color(14, 4, 0));
+            }
+            break;
+        }
+        case EyeMood::LOVE: {
+            float p = 0.35f + 0.65f * powf(0.5f + 0.5f * sinf(now * 0.009f), 4.0f);
+            for (uint8_t i = 0; i < MOOD_LED_COUNT; ++i) {
+                strip.setPixelColor(i, rgb_scaled(255, 35, 145, p));
+            }
+            break;
+        }
+        case EyeMood::EXCITED: {
+            for (uint8_t i = 0; i < MOOD_LED_COUNT; ++i) {
+                float v = 0.5f + 0.5f * sinf(now * 0.012f + i * 0.6f);
+                strip.setPixelColor(i, strip.Color(
+                    static_cast<uint8_t>(255 * v),
+                    static_cast<uint8_t>(170 + 85 * (1.0f - v)),
+                    static_cast<uint8_t>(220 * (1.0f - v))
+                ));
+            }
+            break;
+        }
+        case EyeMood::CONFUSED: {
+            for (uint8_t i = 0; i < MOOD_LED_COUNT; ++i) {
+                bool alt = (((now / 280U) + i) % 2U) == 0U;
+                strip.setPixelColor(i, alt ? strip.Color(0, 180, 200) : strip.Color(140, 40, 220));
+            }
+            break;
+        }
         case EyeMood::NEUTRAL:
         default: {
             float breathe = 0.35f + 0.35f * (0.5f + 0.5f * sinf(now * 0.003f));
