@@ -51,6 +51,10 @@ constexpr int PIN_VBAT_ADC  = 1;
 constexpr int PIN_UART1_TX = 47;
 constexpr int PIN_UART1_RX = 7;
 
+// Phase 1 TinkerBlock feedback (reuses motor pins cleanly when MOBILITY_ENABLED == 0)
+constexpr int PIN_BUZZER    = 4; // TK37 passive buzzer
+constexpr int PIN_VIBRATION = 5; // TK30 vibration motor
+
 static_assert(is_allowed_gpio(PIN_TFT_BLK), "Forbidden GPIO: PIN_TFT_BLK");
 
 #else // AITRIP ESP-WROOM-32 (30-pin Classic ESP32)
@@ -104,6 +108,10 @@ constexpr int PIN_VBAT_ADC  = 32; // ADC1_CH4
 constexpr int PIN_UART1_RX = 16; // <- Node B TX (GPIO 47)
 constexpr int PIN_UART1_TX = 17; // -> Node B RX (GPIO 21)
 
+// Phase 1 TinkerBlock feedback (reuses motor pins cleanly when MOBILITY_ENABLED == 0)
+constexpr int PIN_BUZZER    = 25; // TK37 passive buzzer
+constexpr int PIN_VIBRATION = 26; // TK30 vibration motor
+
 #endif
 
 // Compile-time safety verification against forbidden GPIOs
@@ -130,3 +138,5 @@ static_assert(is_allowed_gpio(PIN_PET_TOUCH), "Forbidden GPIO: PIN_PET_TOUCH");
 static_assert(is_allowed_gpio(PIN_VBAT_ADC), "Forbidden GPIO: PIN_VBAT_ADC");
 static_assert(is_allowed_gpio(PIN_UART1_TX), "Forbidden GPIO: PIN_UART1_TX");
 static_assert(is_allowed_gpio(PIN_UART1_RX), "Forbidden GPIO: PIN_UART1_RX");
+static_assert(is_allowed_gpio(PIN_BUZZER), "Forbidden GPIO: PIN_BUZZER");
+static_assert(is_allowed_gpio(PIN_VIBRATION), "Forbidden GPIO: PIN_VIBRATION");

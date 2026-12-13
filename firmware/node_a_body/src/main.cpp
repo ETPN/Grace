@@ -47,19 +47,29 @@ void task_pet_bt(void* param) {
 
             if (tof_mm < OBSTACLE_MM) {
                 eyes_set_mood(EyeMood::CURIOUS, 1000);
+#if MOBILITY_ENABLED
                 motion_drive(-90, 90, 350);
+#endif
                 next_wander_ms = now + 3500;
             } else if (now >= next_wander_ms) {
                 next_wander_ms = now + 5000 + (esp_random() % 5000);
                 uint32_t roll = esp_random() % 4;
                 if (roll == 0) {
                     eyes_set_mood(EyeMood::CURIOUS, 1500);
+#if MOBILITY_ENABLED
                     motion_set_head(15);
                     motion_drive(95, 95, 450);
+#endif
                 } else if (roll == 1) {
+#if MOBILITY_ENABLED
                     motion_drive(-85, 85, 300);
+#else
+                    eyes_set_mood(EyeMood::HAPPY, 1200);
+#endif
                 } else {
+#if MOBILITY_ENABLED
                     motion_set_head(0);
+#endif
                     eyes_set_mood(EyeMood::NEUTRAL, 0);
                 }
             }

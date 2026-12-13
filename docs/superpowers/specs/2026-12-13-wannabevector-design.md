@@ -15,6 +15,8 @@ Build a complete, public-safe, compile-verified dual ESP32-S3 N16R8 Vector-style
 - **Node A (default):** AITRIP ESP-WROOM-32 (30-pin, 3-pack) — https://www.amazon.com/dp/B08D5ZD528
 - **Node B (and alternate Node A):** Lonely Binary ESP32-S3 N16R8 Gold Edition (16MB Flash, 8MB PSRAM + breakout) — https://www.amazon.com/dp/B0FNQVZJ6D
 - **Eyes Display (single round screen for both eyes):** Teyleten Robot 1.28" 240x240 Round IPS TFT (`GC9A01`, 3-pack) — https://www.amazon.com/dp/B0B7TFRNN1
+- **Sensors & Feedback Kit:** Lonely Binary 46-Sensor TinkerBlock Kit (`TK57`, `TK43`, `TK37`, `TK30`) — https://www.amazon.com/dp/B0GF212QHL (`https://lonelybinary.com/en-us/products/esp32-s3-stem-learning-kit-46-sensor-modules`)
+- **Power Architecture (Option A):** All-3.3V Phase 1 (Face & Connectivity, `MOBILITY_ENABLED=0`) expanding to 1S LiPo (3.7V) + 3.3V buck-boost logic rail in Phase 2 (Mobility & Navigation).
 
 ## Hardware Defaults & Flexibility
 All hardware-specific parameters are isolated so they can be changed at any time:

@@ -10,7 +10,7 @@
 
 namespace {
 
-// LEDC channel assignments (Motors on Timer 0 @ 20 kHz, Servos on Timer 1 @ 50 Hz)
+// LEDC channel assignments
 constexpr uint8_t CH_PWMA = 0;
 constexpr uint8_t CH_PWMB = 1;
 constexpr uint32_t MOTOR_PWM_HZ = 20000;
@@ -21,10 +21,14 @@ constexpr uint8_t CH_SERVO_LIFT = 3;
 constexpr uint32_t SERVO_PWM_HZ = 50;
 constexpr uint8_t SERVO_PWM_BITS = 14;
 
+constexpr uint8_t CH_VIBE   = 5;
+constexpr uint8_t CH_BUZZER = 6;
+
 portMUX_TYPE drive_mux = portMUX_INITIALIZER_UNLOCKED;
 int cur_left_cmd = 0;
 int cur_right_cmd = 0;
 uint32_t drive_stop_at_ms = 0;
+uint32_t purr_stop_at_ms = 0;
 
 volatile uint8_t cliff_isr_latch = 0;
 
@@ -37,7 +41,7 @@ bool touch_active = false;
 uint32_t touch_start_ms = 0;
 
 void IRAM_ATTR on_cliff_isr() {
-#if CLIFF_SENSORS_ENABLED
+#if CLIFF_SENSORS_ENABLED && (CLIFF_SENSOR_MODE == CLIFF_MODE_DIGITAL)
     uint8_t m = 0;
     if (digitalRead(PIN_CLIFF_FL) == LOW) m |= 0x01;
     if (digitalRead(PIN_CLIFF_FR) == LOW) m |= 0x02;
@@ -49,18 +53,28 @@ void IRAM_ATTR on_cliff_isr() {
 
 uint8_t read_cliff_mask_now() {
 #if CLIFF_SENSORS_ENABLED
+    #if CLIFF_SENSOR_MODE == CLIFF_MODE_TK57_ANALOG
+    uint16_t raw = analogRead(PIN_CLIFF_FL);
+        #if TK57_TRIGGER_ABOVE
+    return (raw > TK57_ANALOG_THRESHOLD) ? 0x01 : 0x00;
+        #else
+    return (raw < TK57_ANALOG_THRESHOLD) ? 0x01 : 0x00;
+        #endif
+    #else
     uint8_t m = 0;
     if (digitalRead(PIN_CLIFF_FL) == LOW) m |= 0x01;
     if (digitalRead(PIN_CLIFF_FR) == LOW) m |= 0x02;
     if (digitalRead(PIN_CLIFF_RL) == LOW) m |= 0x04;
     if (digitalRead(PIN_CLIFF_RR) == LOW) m |= 0x08;
     return m;
+    #endif
 #else
     return 0;
 #endif
 }
 
 void apply_motor_channel(int pin_in1, int pin_in2, uint8_t pwm_ch, int speed) {
+#if MOBILITY_ENABLED
     int mag = abs(speed);
     if (mag > 255) mag = 255;
     if (speed > 0) {
@@ -76,16 +90,28 @@ void apply_motor_channel(int pin_in1, int pin_in2, uint8_t pwm_ch, int speed) {
         digitalWrite(pin_in2, LOW);
         ledcWrite(pwm_ch, 0);
     }
+#else
+    (void)pin_in1;
+    (void)pin_in2;
+    (void)pwm_ch;
+    (void)speed;
+#endif
 }
 
 void write_servo_deg(uint8_t ch, int deg, int min_deg, int max_deg) {
+#if MOBILITY_ENABLED
     if (deg < min_deg) deg = min_deg;
     if (deg > max_deg) deg = max_deg;
-    // Map [min_deg, max_deg] to 500..2400 us within a 20000 us (50 Hz) period at 14-bit resolution
     int norm_deg = map(deg, min_deg, max_deg, 0, 180);
     uint32_t pulse_us = 500 + (static_cast<uint32_t>(norm_deg) * 1900U) / 180U;
     uint32_t duty = (pulse_us * 16383U) / 20000U;
     ledcWrite(ch, duty);
+#else
+    (void)ch;
+    (void)deg;
+    (void)min_deg;
+    (void)max_deg;
+#endif
 }
 
 bool init_mpu6050() {
@@ -125,9 +151,23 @@ float read_mpu6050_tilt_deg() {
     return acosf(cos_tilt) * (180.0f / static_cast<float>(M_PI));
 }
 
+bool read_pet_touched() {
+#if TOUCH_MODE_TK43_DIGITAL
+    return digitalRead(PIN_PET_TOUCH) == HIGH;
+#else
+    uint32_t touch_val = touchRead(PIN_PET_TOUCH);
+    #if defined(CONFIG_IDF_TARGET_ESP32S3)
+    return (touch_baseline > 0) && (touch_val > touch_baseline + (touch_baseline / 5) + 500);
+    #else
+    return (touch_baseline > 10) && (touch_val < (touch_baseline * 7) / 10);
+    #endif
+#endif
+}
+
 } // namespace
 
 void motion_safety_init() {
+#if MOBILITY_ENABLED
     pinMode(PIN_MOTOR_AIN1, OUTPUT);
     pinMode(PIN_MOTOR_AIN2, OUTPUT);
     pinMode(PIN_MOTOR_BIN1, OUTPUT);
@@ -145,24 +185,40 @@ void motion_safety_init() {
     ledcAttachPin(PIN_SERVO_LIFT, CH_SERVO_LIFT);
     motion_set_head(0);
     motion_set_lift(0);
+#else
+    #if TINKERBLOCK_BUZZER_ENABLED
+    ledcSetup(CH_BUZZER, 2000, 8);
+    ledcAttachPin(PIN_BUZZER, CH_BUZZER);
+    ledcWriteTone(CH_BUZZER, 0);
+    #endif
+    #if TINKERBLOCK_PURR_ENABLED
+    ledcSetup(CH_VIBE, 5000, 8);
+    ledcAttachPin(PIN_VIBRATION, CH_VIBE);
+    ledcWrite(CH_VIBE, 0);
+    #endif
+    feedback_chirp(EyeMood::NEUTRAL);
+#endif
 
 #if CLIFF_SENSORS_ENABLED
-#if defined(CONFIG_IDF_TARGET_ESP32S3)
+    #if CLIFF_SENSOR_MODE == CLIFF_MODE_TK57_ANALOG
+    pinMode(PIN_CLIFF_FL, INPUT);
+    #else
+        #if defined(CONFIG_IDF_TARGET_ESP32S3)
     pinMode(PIN_CLIFF_FL, INPUT_PULLUP);
     pinMode(PIN_CLIFF_FR, INPUT_PULLUP);
     pinMode(PIN_CLIFF_RL, INPUT_PULLUP);
     pinMode(PIN_CLIFF_RR, INPUT_PULLUP);
-#else
-    // Classic ESP32 GPIO 34-39 are input-only with no internal pull-ups
+        #else
     pinMode(PIN_CLIFF_FL, INPUT);
     pinMode(PIN_CLIFF_FR, INPUT);
     pinMode(PIN_CLIFF_RL, INPUT);
     pinMode(PIN_CLIFF_RR, INPUT);
-#endif
+        #endif
     attachInterrupt(digitalPinToInterrupt(PIN_CLIFF_FL), on_cliff_isr, FALLING);
     attachInterrupt(digitalPinToInterrupt(PIN_CLIFF_FR), on_cliff_isr, FALLING);
     attachInterrupt(digitalPinToInterrupt(PIN_CLIFF_RL), on_cliff_isr, FALLING);
     attachInterrupt(digitalPinToInterrupt(PIN_CLIFF_RR), on_cliff_isr, FALLING);
+    #endif
 #endif
 
     Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL, 400000);
@@ -173,13 +229,16 @@ void motion_safety_init() {
         tof_sensor.startContinuous(50);
     }
 
-    // Calibrate capacitive touch baseline
+#if TOUCH_MODE_TK43_DIGITAL
+    pinMode(PIN_PET_TOUCH, INPUT_PULLDOWN);
+#else
     uint32_t sum = 0;
     for (int i = 0; i < 8; ++i) {
         sum += touchRead(PIN_PET_TOUCH);
         delay(5);
     }
     touch_baseline = sum / 8;
+#endif
 }
 
 bool motion_drive(int left, int right, uint32_t ms) {
@@ -199,6 +258,7 @@ bool motion_drive(int left, int right, uint32_t ms) {
     if (ms == 0) ms = 1;
     if (ms > MAX_DRIVE_MS) ms = MAX_DRIVE_MS;
 
+#if MOBILITY_ENABLED
     portENTER_CRITICAL(&drive_mux);
     cur_left_cmd = left;
     cur_right_cmd = right;
@@ -207,6 +267,11 @@ bool motion_drive(int left, int right, uint32_t ms) {
 
     apply_motor_channel(PIN_MOTOR_AIN1, PIN_MOTOR_AIN2, CH_PWMA, left);
     apply_motor_channel(PIN_MOTOR_BIN1, PIN_MOTOR_BIN2, CH_PWMB, right);
+#else
+    (void)left;
+    (void)right;
+    (void)ms;
+#endif
     return true;
 }
 
@@ -241,6 +306,44 @@ void motion_set_lift(int deg) {
     }
 }
 
+void feedback_chirp(EyeMood mood) {
+#if !MOBILITY_ENABLED && TINKERBLOCK_BUZZER_ENABLED
+    uint32_t f1 = 1100;
+    uint32_t f2 = 1500;
+    switch (mood) {
+        case EyeMood::HAPPY:     f1 = 1200; f2 = 1850; break;
+        case EyeMood::CURIOUS:   f1 = 900;  f2 = 1400; break;
+        case EyeMood::STARTLED:  f1 = 1900; f2 = 1150; break;
+        case EyeMood::ANGRY:     f1 = 420;  f2 = 300;  break;
+        case EyeMood::SLEEPY:    f1 = 680;  f2 = 460;  break;
+        default:                 f1 = 1000; f2 = 1350; break;
+    }
+    ledcWriteTone(CH_BUZZER, f1);
+    delay(45);
+    ledcWriteTone(CH_BUZZER, f2);
+    delay(55);
+    ledcWriteTone(CH_BUZZER, 0);
+#else
+    (void)mood;
+#endif
+}
+
+void feedback_purr(uint32_t ms) {
+#if !MOBILITY_ENABLED && TINKERBLOCK_PURR_ENABLED
+    if (ms > 2000) ms = 2000;
+    portENTER_CRITICAL(&drive_mux);
+    purr_stop_at_ms = millis() + ms;
+    portEXIT_CRITICAL(&drive_mux);
+    ledcWrite(CH_VIBE, 145);
+#else
+    (void)ms;
+#endif
+}
+
+uint16_t sensor_read_tk57_raw() {
+    return static_cast<uint16_t>(analogRead(PIN_CLIFF_FL));
+}
+
 void task_safety(void* param) {
     (void)param;
     uint32_t clear_since_ms = 0;
@@ -253,15 +356,25 @@ void task_safety(void* param) {
     for (;;) {
         uint32_t now = millis();
 
-        // Enforce drive duration timeout
+        // Enforce drive & purr duration timeouts
         portENTER_CRITICAL(&drive_mux);
         uint32_t stop_at = drive_stop_at_ms;
+        uint32_t purr_at = purr_stop_at_ms;
         int driving_l = cur_left_cmd;
         int driving_r = cur_right_cmd;
         portEXIT_CRITICAL(&drive_mux);
+
         if (stop_at > 0 && static_cast<int32_t>(now - stop_at) >= 0) {
             motion_stop();
         }
+#if !MOBILITY_ENABLED && TINKERBLOCK_PURR_ENABLED
+        if (purr_at > 0 && static_cast<int32_t>(now - purr_at) >= 0) {
+            portENTER_CRITICAL(&drive_mux);
+            purr_stop_at_ms = 0;
+            portEXIT_CRITICAL(&drive_mux);
+            ledcWrite(CH_VIBE, 0);
+        }
+#endif
 
         // Read cliff sensors + ISR latch
         uint8_t cliff_mask = read_cliff_mask_now() | cliff_isr_latch;
@@ -276,13 +389,16 @@ void task_safety(void* param) {
             bool was_forward = (driving_l > 0 || driving_r > 0);
             motion_stop();
 
-            // Short reverse pulse if front cliff tripped while moving forward
+#if MOBILITY_ENABLED
             if ((cliff_mask & 0x03) != 0 && was_forward && !prev_safety) {
                 apply_motor_channel(PIN_MOTOR_AIN1, PIN_MOTOR_AIN2, CH_PWMA, -140);
                 apply_motor_channel(PIN_MOTOR_BIN1, PIN_MOTOR_BIN2, CH_PWMB, -140);
                 vTaskDelay(pdMS_TO_TICKS(180));
                 motion_stop();
             }
+#else
+            (void)was_forward;
+#endif
 
             if (xSemaphoreTake(g_state.mutex, pdMS_TO_TICKS(5)) == pdTRUE) {
                 g_state.safety_override = true;
@@ -295,6 +411,7 @@ void task_safety(void* param) {
 
             if (!prev_safety) {
                 eyes_set_mood(EyeMood::STARTLED, 1500);
+                feedback_chirp(EyeMood::STARTLED);
             }
             if (cliff_mask != 0 && cliff_mask != prev_cliff_mask) {
                 robot_enqueue_event({EventType::CLIFF, cliff_mask, false, 0, 0});
@@ -330,7 +447,7 @@ void task_safety(void* param) {
             }
         }
 
-        // 10 Hz poll for ToF, battery ADC, and capacitive touch
+        // 10 Hz poll for ToF, battery ADC, and pet touch
         if (now - last_slow_poll_ms >= 100) {
             last_slow_poll_ms = now;
 
@@ -345,12 +462,7 @@ void task_safety(void* param) {
             uint32_t mv = analogReadMilliVolts(PIN_VBAT_ADC);
             float vbat = (static_cast<float>(mv) / 1000.0f) * VBAT_DIVIDER_RATIO;
 
-            uint32_t touch_val = touchRead(PIN_PET_TOUCH);
-#if defined(CONFIG_IDF_TARGET_ESP32S3)
-            bool touched = (touch_baseline > 0) && (touch_val > touch_baseline + (touch_baseline / 5) + 500);
-#else
-            bool touched = (touch_baseline > 10) && (touch_val < (touch_baseline * 7) / 10);
-#endif
+            bool touched = read_pet_touched();
             if (touched && !touch_active) {
                 touch_active = true;
                 touch_start_ms = now;
@@ -359,6 +471,8 @@ void task_safety(void* param) {
                 touch_active = false;
                 if (dur >= 150) {
                     robot_enqueue_event({EventType::PETTED, 0, false, dur, 0});
+                    feedback_chirp(EyeMood::HAPPY);
+                    feedback_purr(450);
                 }
             }
 

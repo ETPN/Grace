@@ -11,6 +11,8 @@ namespace {
 
 char rx_line[512];
 size_t rx_len = 0;
+char usb_line[256];
+size_t usb_len = 0;
 
 void handle_command_line(const char* line) {
     JsonDocument doc;
@@ -117,6 +119,30 @@ void send_stat_heartbeat() {
 
 } // namespace
 
+void handle_usb_bench_line(const char* line) {
+    if (!line || line[0] == '\0') return;
+    if (line[0] == '{') {
+        handle_command_line(line);
+        return;
+    }
+    if (strcmp(line, "tk57") == 0) {
+        Serial.printf("TK57 raw=%u (threshold=%u)\n", sensor_read_tk57_raw(), TK57_ANALOG_THRESHOLD);
+        return;
+    }
+    if (strcmp(line, "chirp") == 0) {
+        feedback_chirp(EyeMood::HAPPY);
+        return;
+    }
+    if (strcmp(line, "purr") == 0) {
+        feedback_purr(500);
+        return;
+    }
+    EyeMood mood = parse_eye_mood(line);
+    eyes_set_mood(mood, 3000);
+    feedback_chirp(mood);
+    Serial.printf("Mood -> %s\n", line);
+}
+
 void uart_link_init() {
     Serial1.begin(UART1_BAUD, SERIAL_8N1, PIN_UART1_RX, PIN_UART1_TX);
     Serial1.setRxBufferSize(1024);
@@ -141,6 +167,24 @@ void task_uart(void* param) {
                     rx_line[rx_len++] = static_cast<char>(c);
                 } else {
                     rx_len = 0; // Overflow guard: drop malformed line
+                }
+            }
+        }
+
+        while (Serial.available() > 0) {
+            int c = Serial.read();
+            if (c < 0) break;
+            if (c == '\n') {
+                usb_line[usb_len] = '\0';
+                if (usb_len > 0) {
+                    handle_usb_bench_line(usb_line);
+                }
+                usb_len = 0;
+            } else if (c != '\r') {
+                if (usb_len < sizeof(usb_line) - 1) {
+                    usb_line[usb_len++] = static_cast<char>(c);
+                } else {
+                    usb_len = 0;
                 }
             }
         }

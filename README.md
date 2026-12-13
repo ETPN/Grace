@@ -9,6 +9,7 @@ Dual ESP32-S3 N16R8 Vector-style desktop robot with LVGL procedural eyes, hardwa
 | **Node A** *(default)* | AITRIP ESP-WROOM-32 (30-pin Classic ESP32, 3-pack) | https://www.amazon.com/dp/B08D5ZD528 |
 | **Node B** *(and alternate Node A)* | Lonely Binary ESP32-S3 N16R8 Gold Edition (16MB Flash, 8MB PSRAM + breakout) | https://www.amazon.com/dp/B0FNQVZJ6D |
 | **Eyes Display** *(single round screen)* | Teyleten Robot 1.28" 240x240 Round IPS TFT (`GC9A01`, 3-pack) | https://www.amazon.com/dp/B0B7TFRNN1 |
+| **Sensors & Feedback Kit** | Lonely Binary 46-Sensor TinkerBlock Kit (`TK57`, `TK43`, `TK37`, `TK30`, etc.) | https://www.amazon.com/dp/B0GF212QHL · [Kit Docs](https://lonelybinary.com/en-us/products/esp32-s3-stem-learning-kit-46-sensor-modules) |
 
 ## Architecture
 
@@ -61,10 +62,40 @@ Both boards avoid `0, 3, 19, 20, 26-37, 43, 44, 45, 46, 48`.
 | UART1 (1 Mbps) | TX / RX | `47 / 21` |
 | Spare | FREE_1 / FREE_2 | `14 / 38` |
 
-## Power Rail (2S LiPo / Li-ion, 7.4V Nominal)
-- **Logic Rail (5V / 3A Buck + 1000 uF bulk cap):** Node A `5V`, Node B `5V`, MAX98357A `VIN`.
-- **Actuator Rail (5V–6V / 3A Buck):** TB6612FNG `VM` and both micro servos.
-- **Common Ground:** Single star ground tying battery GND, both buck GNDs, Node A GND, and Node B GND.
+## Phase 1 Day-1 Bench Wiring (3.3V — Face & Connectivity)
+
+Everything in Phase 1 runs natively at **3.3V** (zero 5V boost needed).
+
+### 1. Round Display (`Teyleten 1.28" GC9A01`) → Node A (`AITRIP ESP-WROOM-32`)
+| GC9A01 Pin | ESP-WROOM-32 Pin | Notes |
+|---|---|---|
+| `VCC` | `3V3` | 3.3V logic power |
+| `GND` | `GND` | Common ground |
+| `SCL` | `GPIO 18` | VSPI SCLK |
+| `SDA` | `GPIO 23` | VSPI MOSI |
+| `DC` | `GPIO 2` | Data/Command |
+| `CS` | `GPIO 5` | Chip Select |
+| `RST` | `GPIO 4` | Reset |
+
+### 2. Optional TinkerBlock 3.3V Modules (from 46-piece kit)
+| Module | ESP-WROOM-32 Pin | Purpose (Phase 1 `MOBILITY_ENABLED=0`) |
+|---|---|---|
+| `TK43` (TTP223 Touch) | `GPIO 33` | Head-petting sensor (`3V3`, `GND`, `SIGNAL -> 33`) |
+| `TK57` (Analog Optical) | `GPIO 34` (ADC1) | Front cliff/proximity (`3V3`, `GND`, `SIGNAL -> 34`; set `CLIFF_SENSORS_ENABLED=1`) |
+| `TK37` (Passive Buzzer) | `GPIO 25` | Vector-style mood chirps |
+| `TK30` (Vibration Motor) | `GPIO 26` | Physical purring when petted |
+
+### 3. Inter-ESP32 UART1 Link (Node A ↔ Node B)
+- `Node A GPIO 16 (RX)` ← `Node B GPIO 47 (TX)`
+- `Node A GPIO 17 (TX)` → `Node B GPIO 21 (RX)`
+- `Node A GND` ↔ `Node B GND`
+
+### 4. USB Serial Bench Test Commands (`115200` baud)
+Open Node A's Serial Monitor and type: `happy`, `curious`, `startled`, `angry`, `sleepy`, `neutral`, `chirp`, `purr`, `tk57` (prints live `TK57` ADC value), or raw NDJSON like `{"t":"cmd","seq":1,"op":"emote","val":"happy","ms":3000}`.
+
+## Power Rail (Option A — All-3.3V / 1S LiPo, Zero 5V Boost)
+- **Phase 1 (Bench / Face & Connectivity):** Power over USB-C and run display + sensors on the **3.3V** rail.
+- **Phase 2 (Mobility & Navigation):** Use a single **1S LiPo (3.7V nominal)** with a **3.3V buck-boost** for logic/sensors (`Node A`, `Node B`, `INMP441`, `MAX98357A`, `GC9A01`) and feed raw **1S (3.0V–4.2V)** to `TB6612FNG` `VM` (3V N20 motors) and 1S micro servos—with a common star ground.
 
 ## Customizing Hardware After Unboxing
 - Display resolution/orientation & IMU options live in `firmware/node_a_body/src/config.h` (and `firmware/node_a_body/platformio.ini` build flags).
