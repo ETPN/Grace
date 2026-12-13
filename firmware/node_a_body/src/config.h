@@ -13,6 +13,9 @@ constexpr int DISPLAY_ROTATION = 0;
 #define IMU_TYPE_MPU6050 1
 constexpr uint8_t MPU6050_ADDR = 0x68;
 
+// Set to 0 during display-only bench testing before wiring IR cliff sensors
+#define CLIFF_SENSORS_ENABLED 1
+
 // Protocol & Safety Limits
 constexpr uint32_t UART1_BAUD            = 1000000;
 constexpr uint32_t MAX_DRIVE_MS          = 2000;

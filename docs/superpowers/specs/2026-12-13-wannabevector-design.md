@@ -12,9 +12,11 @@ Build a complete, public-safe, compile-verified dual ESP32-S3 N16R8 Vector-style
 3. **Node A Eyes & Safety Bench-Test First:** Quickest visible screen test, but defers Node B and Gemini Live relay integration.
 
 ## Hardware Defaults & Flexibility
-All hardware-specific parameters are isolated so they can be changed at any time after unboxing:
-- `ST7789` default resolution: `240x240` (`firmware/node_a_body/src/config.h` & `platformio.ini`).
+All hardware-specific parameters are isolated so they can be changed at any time:
+- Display: `Teyleten 1.28" 240x240 Round IPS (GC9A01)` (`firmware/node_a_body/platformio.ini` & `src/config.h`).
 - Default IMU: `MPU6050` (`config.h`).
+- Node A targets: `esp32_wroom_node_a` (AITRIP ESP-WROOM-32, Option 1 default) and `esp32s3_node_a` (Lonely Binary ESP32-S3 N16R8).
+- Node B target: `esp32s3_node_b` (Lonely Binary ESP32-S3 N16R8).
 - Pinouts: `firmware/node_a_body/src/pins.h` and `firmware/node_b_comms/src/pins.h` with `static_assert` forbidden-GPIO guards.
 
 ## Verification Gates

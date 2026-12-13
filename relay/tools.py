@@ -83,6 +83,57 @@ CANONICAL_TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "control_music",
+        "description": (
+            "Play, pause, skip, or adjust volume/output for music across Spotify, "
+            "Pandora, YouTube, YouTube Music, or internet radio, switchable between "
+            "the robot's built-in speaker and PC/room speakers."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "play",
+                        "pause",
+                        "resume",
+                        "stop",
+                        "next",
+                        "previous",
+                        "set_output",
+                        "set_volume",
+                    ],
+                },
+                "query": {
+                    "type": "string",
+                    "description": "Song, artist, station, or direct stream URL.",
+                },
+                "source": {
+                    "type": "string",
+                    "enum": [
+                        "auto",
+                        "youtube",
+                        "ytmusic",
+                        "spotify",
+                        "pandora",
+                        "radio",
+                        "pc",
+                    ],
+                },
+                "output": {
+                    "type": "string",
+                    "enum": ["robot", "pc"],
+                },
+                "volume": {
+                    "type": "integer",
+                    "description": "Volume 0 to 100.",
+                },
+            },
+            "required": ["action"],
+        },
+    },
 ]
 
 

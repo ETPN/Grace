@@ -5,7 +5,8 @@ Dual ESP32-S3 N16R8 Vector-style desktop robot with LVGL procedural eyes, hardwa
 ## Architecture
 
 - **`firmware/node_a_body/` (Node A — Body & Reflexes, Wi-Fi OFF):**
-  - `ST7789` IPS display (SPI2/FSPI, LVGL 8.4 procedural eyes across 8 moods)
+  - Default target: **AITRIP ESP-WROOM-32 (30-pin)** (`esp32_wroom_node_a`); also supports **ESP32-S3 N16R8** (`esp32s3_node_a`)
+  - **Teyleten 1.28" 240x240 Round IPS (`GC9A01`)** with LVGL 8.4 procedural eyes across 8 moods
   - `TB6612FNG` dual tread driver + `HEAD_TILT` / `LIFT_ARM` 50 Hz servos
   - 4x active-LOW IR cliff sensors, `VL53L0X` ToF, `MPU6050` IMU, capacitive touch, battery ADC
   - Dedicated `task_safety` FreeRTOS reflex task + offline desk-pet behavior tree
@@ -21,23 +22,26 @@ Dual ESP32-S3 N16R8 Vector-style desktop robot with LVGL procedural eyes, hardwa
     - `openai_compat`: Any OpenAI-compatible Chat Completions API (OpenAI, OpenRouter, Groq, DeepSeek, Ollama, LM Studio, vLLM)
     - `anthropic`: Anthropic Claude Messages API
     - Custom adapters via `register_provider(name, factory)`
-  - Translates tool calls (`set_expression`, `move_treads`, `move_head_and_lift`) into clamped Node A NDJSON commands, plus `fallback_local_llm()` when offline.
+  - Translates tool calls (`set_expression`, `move_treads`, `move_head_and_lift`, `control_music`) into clamped Node A NDJSON commands, plus `fallback_local_llm()` when offline.
+  - **Switchable Music (`relay/music.py`):** Play/pause/skip across Spotify, Pandora, YouTube, YouTube Music, and radio—switchable between the robot's speaker (24 kHz PCM with auto-ducking when the AI speaks) and PC/room speakers.
 - **`protocol/schema.json`:** Single source of truth for NDJSON commands/events and binary WebSocket framing.
 
 ## Pinout Summary (ESP32-S3 N16R8)
 
 Both boards avoid `0, 3, 19, 20, 26-37, 43, 44, 45, 46, 48`.
 
-### Node A (`firmware/node_a_body/src/pins.h`)
+### Node A — AITRIP ESP-WROOM-32 (`firmware/node_a_body/src/pins.h`, default `esp32_wroom_node_a`)
+*(Alternate `esp32s3_node_a` pinout for ESP32-S3 N16R8 bench-testing is also in `pins.h`.)*
+
 | Subsystem | Signal | GPIO |
 |---|---|---|
-| ST7789 IPS | CS / MOSI / SCLK / DC / RST / BLK | `10 / 11 / 12 / 13 / 14 / 21` |
-| TB6612FNG | PWMA / AIN1 / AIN2 / BIN1 / BIN2 / PWMB | `4 / 5 / 6 / 15 / 16 / 17` |
-| Servos | HEAD_TILT / LIFT_ARM | `18 / 38` |
-| I2C (400 kHz) | SDA / SCL | `8 / 9` |
-| Cliff IR (4x) | FL / FR / RL / RR | `39 / 40 / 41 / 42` |
-| Touch / ADC | PET_TOUCH / VBAT_ADC | `2 / 1` |
-| UART1 (1 Mbps) | TX / RX | `47 / 7` |
+| GC9A01 1.28" Round IPS | CS / MOSI / SCLK / DC / RST | `5 / 23 / 18 / 2 / 4` (BLK tied internally) |
+| TB6612FNG | PWMA / AIN1 / AIN2 / BIN1 / BIN2 / PWMB | `25 / 26 / 27 / 14 / 12 / 13` |
+| Servos | HEAD_TILT / LIFT_ARM | `19 / 15` |
+| I2C (400 kHz) | SDA / SCL | `21 / 22` |
+| Cliff IR (4x, input-only) | FL / FR / RL / RR | `34 / 35 / 36 / 39` |
+| Touch / ADC | PET_TOUCH / VBAT_ADC | `33 / 32` |
+| UART1 (1 Mbps, crossed to Node B) | RX / TX | `16 / 17` |
 
 ### Node B (`firmware/node_b_comms/src/pins.h`)
 | Subsystem | Signal | GPIO |
@@ -66,7 +70,8 @@ Both boards avoid `0, 3, 19, 20, 26-37, 43, 44, 45, 46, 48`.
 
 ### 2. Build Firmware
 ```powershell
-.\.pio-venv\Scripts\pio.exe run -d firmware\node_a_body
+.\.pio-venv\Scripts\pio.exe run -d firmware\node_a_body -e esp32_wroom_node_a
+.\.pio-venv\Scripts\pio.exe run -d firmware\node_a_body -e esp32s3_node_a
 .\.pio-venv\Scripts\pio.exe run -d firmware\node_b_comms
 ```
 

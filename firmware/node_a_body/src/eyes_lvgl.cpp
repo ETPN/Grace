@@ -36,7 +36,7 @@ struct EyeGeometry {
     int radius;
 };
 
-EyeGeometry cur_geo = {68, 84, 68, 84, 0, 0, 0, 0, 18};
+EyeGeometry cur_geo = {64, 80, 64, 80, 0, 0, 0, 0, 18};
 
 uint32_t next_blink_ms = 2500;
 bool blinking = false;
@@ -57,45 +57,45 @@ void disp_flush_cb(lv_disp_drv_t* disp, const lv_area_t* area, lv_color_t* color
 }
 
 EyeGeometry target_geometry_for(EyeMood mood, uint32_t now_ms) {
-    EyeGeometry g = {68, 84, 68, 84, 0, 0, 0, 0, 18};
+    EyeGeometry g = {64, 80, 64, 80, 0, 0, 0, 0, 18};
     switch (mood) {
         case EyeMood::HAPPY:
-            g.lh = 56; g.rh = 56;
-            g.lw = 76; g.rw = 76;
+            g.lh = 52; g.rh = 52;
+            g.lw = 70; g.rw = 70;
             g.offset_y = -6;
-            g.radius = 28;
+            g.radius = 26;
             break;
         case EyeMood::CURIOUS:
-            g.lw = 62; g.lh = 76;
-            g.rw = 78; g.rh = 96;
-            g.offset_x = 6;
+            g.lw = 58; g.lh = 72;
+            g.rw = 72; g.rh = 88;
+            g.offset_x = 4;
             g.offset_y = -4;
             break;
         case EyeMood::LISTENING:
-            g.lw = 74; g.lh = 92;
-            g.rw = 74; g.rh = 92;
-            g.offset_y = -6;
+            g.lw = 68; g.lh = 86;
+            g.rw = 68; g.rh = 86;
+            g.offset_y = -4;
             break;
         case EyeMood::SPEAKING: {
             float pulse = 1.0f + 0.14f * sinf(now_ms * 0.018f);
-            g.lw = 70; g.rw = 70;
-            g.lh = 76 * pulse; g.rh = 76 * pulse;
+            g.lw = 64; g.rw = 64;
+            g.lh = 72 * pulse; g.rh = 72 * pulse;
             break;
         }
         case EyeMood::SLEEPY:
-            g.lh = 64; g.rh = 64;
-            g.lid_top_l = 38; g.lid_top_r = 38;
-            g.offset_y = 10;
+            g.lh = 60; g.rh = 60;
+            g.lid_top_l = 36; g.lid_top_r = 36;
+            g.offset_y = 8;
             break;
         case EyeMood::STARTLED:
-            g.lw = 82; g.lh = 104;
-            g.rw = 82; g.rh = 104;
-            g.radius = 24;
+            g.lw = 74; g.lh = 96;
+            g.rw = 74; g.rh = 96;
+            g.radius = 22;
             break;
         case EyeMood::ANGRY:
-            g.lw = 72; g.lh = 64;
-            g.rw = 72; g.rh = 64;
-            g.lid_top_l = 26; g.lid_top_r = 26;
+            g.lw = 66; g.lh = 60;
+            g.rw = 66; g.rh = 60;
+            g.lid_top_l = 24; g.lid_top_r = 24;
             g.radius = 10;
             break;
         case EyeMood::NEUTRAL:
@@ -112,9 +112,11 @@ float lerp_f(float a, float b, float t) {
 } // namespace
 
 void eyes_init() {
-    ledcSetup(BLK_LEDC_CH, BLK_LEDC_HZ, BLK_LEDC_BITS);
-    ledcAttachPin(PIN_TFT_BLK, BLK_LEDC_CH);
-    eyes_set_brightness(85);
+    if (PIN_TFT_BLK >= 0) {
+        ledcSetup(BLK_LEDC_CH, BLK_LEDC_HZ, BLK_LEDC_BITS);
+        ledcAttachPin(PIN_TFT_BLK, BLK_LEDC_CH);
+        eyes_set_brightness(85);
+    }
 
     tft.begin();
     tft.setRotation(DISPLAY_ROTATION);
@@ -161,6 +163,7 @@ void eyes_set_mood(EyeMood mood, uint32_t duration_ms) {
 }
 
 void eyes_set_brightness(uint8_t pct) {
+    if (PIN_TFT_BLK < 0) return;
     if (pct > 100) pct = 100;
     uint32_t duty = (static_cast<uint32_t>(pct) * 255U) / 100U;
     ledcWrite(BLK_LEDC_CH, duty);
@@ -222,7 +225,7 @@ void eyes_update() {
 
     const int cx = DISPLAY_WIDTH / 2;
     const int cy = DISPLAY_HEIGHT / 2;
-    const int eye_gap = 46;
+    const int eye_gap = 42;
 
     int lw = static_cast<int>(cur_geo.lw);
     int lh = max(6, static_cast<int>(cur_geo.lh * blink_scale));

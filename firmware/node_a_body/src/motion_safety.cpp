@@ -37,21 +37,27 @@ bool touch_active = false;
 uint32_t touch_start_ms = 0;
 
 void IRAM_ATTR on_cliff_isr() {
+#if CLIFF_SENSORS_ENABLED
     uint8_t m = 0;
     if (digitalRead(PIN_CLIFF_FL) == LOW) m |= 0x01;
     if (digitalRead(PIN_CLIFF_FR) == LOW) m |= 0x02;
     if (digitalRead(PIN_CLIFF_RL) == LOW) m |= 0x04;
     if (digitalRead(PIN_CLIFF_RR) == LOW) m |= 0x08;
     cliff_isr_latch |= m;
+#endif
 }
 
 uint8_t read_cliff_mask_now() {
+#if CLIFF_SENSORS_ENABLED
     uint8_t m = 0;
     if (digitalRead(PIN_CLIFF_FL) == LOW) m |= 0x01;
     if (digitalRead(PIN_CLIFF_FR) == LOW) m |= 0x02;
     if (digitalRead(PIN_CLIFF_RL) == LOW) m |= 0x04;
     if (digitalRead(PIN_CLIFF_RR) == LOW) m |= 0x08;
     return m;
+#else
+    return 0;
+#endif
 }
 
 void apply_motor_channel(int pin_in1, int pin_in2, uint8_t pwm_ch, int speed) {
@@ -140,14 +146,24 @@ void motion_safety_init() {
     motion_set_head(0);
     motion_set_lift(0);
 
+#if CLIFF_SENSORS_ENABLED
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
     pinMode(PIN_CLIFF_FL, INPUT_PULLUP);
     pinMode(PIN_CLIFF_FR, INPUT_PULLUP);
     pinMode(PIN_CLIFF_RL, INPUT_PULLUP);
     pinMode(PIN_CLIFF_RR, INPUT_PULLUP);
+#else
+    // Classic ESP32 GPIO 34-39 are input-only with no internal pull-ups
+    pinMode(PIN_CLIFF_FL, INPUT);
+    pinMode(PIN_CLIFF_FR, INPUT);
+    pinMode(PIN_CLIFF_RL, INPUT);
+    pinMode(PIN_CLIFF_RR, INPUT);
+#endif
     attachInterrupt(digitalPinToInterrupt(PIN_CLIFF_FL), on_cliff_isr, FALLING);
     attachInterrupt(digitalPinToInterrupt(PIN_CLIFF_FR), on_cliff_isr, FALLING);
     attachInterrupt(digitalPinToInterrupt(PIN_CLIFF_RL), on_cliff_isr, FALLING);
     attachInterrupt(digitalPinToInterrupt(PIN_CLIFF_RR), on_cliff_isr, FALLING);
+#endif
 
     Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL, 400000);
     imu_ready = init_mpu6050();
@@ -330,7 +346,11 @@ void task_safety(void* param) {
             float vbat = (static_cast<float>(mv) / 1000.0f) * VBAT_DIVIDER_RATIO;
 
             uint32_t touch_val = touchRead(PIN_PET_TOUCH);
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
             bool touched = (touch_baseline > 0) && (touch_val > touch_baseline + (touch_baseline / 5) + 500);
+#else
+            bool touched = (touch_baseline > 10) && (touch_val < (touch_baseline * 7) / 10);
+#endif
             if (touched && !touch_active) {
                 touch_active = true;
                 touch_start_ms = now;

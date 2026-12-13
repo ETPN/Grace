@@ -13,6 +13,7 @@ from dotenv import load_dotenv
 import websockets
 from websockets.asyncio.server import ServerConnection, serve
 
+from music import MusicController
 from providers import (
     AIProvider,
     AudioChunkEvent,
@@ -62,10 +63,12 @@ class RelayServer:
         session_factory: Callable[[], Any] | None = None,
         fallback_handler: Callable[[dict[str, Any]], Awaitable[list[dict[str, Any]]]] | None = None,
         provider_name: str | None = None,
+        music_factory: Callable[[Callable[[bytes], Awaitable[None]]], MusicController] | None = None,
     ) -> None:
         self._provider_name = provider_name
         self._session_factory = session_factory or (lambda: create_provider_session(self._provider_name))
         self._fallback_handler = fallback_handler or fallback_local_llm
+        self._music_factory = music_factory or (lambda send_pcm: MusicController(on_pcm_chunk=send_pcm))
         self._seq = 0
 
     def next_seq(self) -> int:
@@ -90,6 +93,11 @@ class RelayServer:
         websocket: ServerConnection,
         ai_session: AIProvider,
     ) -> None:
+        async def send_pcm_frame(pcm_24k: bytes) -> None:
+            await websocket.send(bytes([FRAME_PCM]) + pcm_24k)
+
+        music = self._music_factory(send_pcm_frame)
+
         async def uplink_loop() -> None:
             async for message in websocket:
                 if isinstance(message, bytes):
@@ -112,8 +120,15 @@ class RelayServer:
         async def downlink_loop() -> None:
             async for event in ai_session.receive_events():
                 if isinstance(event, AudioChunkEvent):
-                    await websocket.send(bytes([FRAME_PCM]) + event.data)
+                    music.notify_ai_speaking()
+                    await send_pcm_frame(event.data)
                 elif isinstance(event, ToolCallEvent):
+                    if event.name == "control_music":
+                        result, cmds = await music.handle_tool_call(event.args, self.next_seq)
+                        for cmd in cmds:
+                            await websocket.send(json.dumps(cmd))
+                        await ai_session.send_tool_response(event.call_id, event.name, result)
+                        continue
                     try:
                         cmds = translate_tool_call(event.name, event.args, self.next_seq)
                         for cmd in cmds:
@@ -130,20 +145,23 @@ class RelayServer:
 
         up_task = asyncio.create_task(uplink_loop())
         down_task = asyncio.create_task(downlink_loop())
-        done, pending = await asyncio.wait(
-            {up_task, down_task},
-            return_when=asyncio.FIRST_COMPLETED,
-        )
-        for task in pending:
-            task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
-        for task in done:
-            exc = task.exception()
-            if exc is not None and not isinstance(exc, websockets.ConnectionClosed):
-                raise exc
+        try:
+            done, pending = await asyncio.wait(
+                {up_task, down_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            for task in pending:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+            for task in done:
+                exc = task.exception()
+                if exc is not None and not isinstance(exc, websockets.ConnectionClosed):
+                    raise exc
+        finally:
+            await music.stop()
 
     async def _fallback_loop(self, websocket: ServerConnection) -> None:
         await self._fallback_handler({"type": "session_unavailable", "seq": self.next_seq()})

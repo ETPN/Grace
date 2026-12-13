@@ -20,6 +20,7 @@ ROOT_DIR = RELAY_DIR.parent
 if str(RELAY_DIR) not in sys.path:
     sys.path.insert(0, str(RELAY_DIR))
 
+from music import MusicController, build_service_url, scale_pcm16_le  # noqa: E402
 from providers import (  # noqa: E402
     PROVIDER_REGISTRY,
     AudioChunkEvent,
@@ -85,7 +86,7 @@ def test_schema_and_all_tool_formats_in_sync() -> None:
     schema_path = ROOT_DIR / "protocol" / "schema.json"
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
     mood_enum = set(schema["$defs"]["mood_enum"]["enum"])
-    expected_names = {"set_expression", "move_treads", "move_head_and_lift"}
+    expected_names = {"set_expression", "move_treads", "move_head_and_lift", "control_music"}
 
     # Gemini format
     gemini_decls = {d["name"]: d for d in get_gemini_tools()[0]["function_declarations"]}
@@ -294,7 +295,7 @@ async def test_openai_compat_provider_end_to_end() -> None:
     assert len(captured_requests) == 1
     url, _headers, body = captured_requests[0]
     assert url == "http://localhost:11434/v1/chat/completions"
-    assert len(body["tools"]) == 3
+    assert len(body["tools"]) == 4
     user_msg = body["messages"][-1]
     assert any(part.get("type") == "image_url" for part in user_msg["content"])
 
@@ -335,6 +336,115 @@ async def test_anthropic_provider_end_to_end() -> None:
 
     assert captured_requests[0][0] == "https://api.anthropic.com/v1/messages"
     assert captured_requests[0][1]["x-api-key"] == "test-key"
+
+
+def test_music_pcm_scaling_and_service_urls() -> None:
+    raw = b"\x00\x40\x00\xc0"  # +16384, -16384
+    halved = scale_pcm16_le(raw, 0.5)
+    assert halved == b"\x00\x20\x00\xe0"  # +8192, -8192
+    assert scale_pcm16_le(raw, 0.0) == b"\x00\x00\x00\x00"
+    assert scale_pcm16_le(b"\xff\x7f", 2.0) == b"\xff\x7f"  # saturates at +32767
+
+    assert "open.spotify.com/search/" in build_service_url("daft punk", "spotify")
+    assert "pandora.com/search/" in build_service_url("chillhop", "pandora")
+    assert "music.youtube.com/search" in build_service_url("lofi", "ytmusic")
+    assert "youtube.com/results" in build_service_url("synthwave", "youtube")
+    assert build_service_url("https://stream.example.com/radio.mp3", "radio") == "https://stream.example.com/radio.mp3"
+
+
+@pytest.mark.asyncio
+async def test_music_controller_switchable_robot_and_pc() -> None:
+    sent_pcm: list[bytes] = []
+    opened_urls: list[str] = []
+    media_keys: list[str] = []
+    seq = 0
+
+    def next_seq() -> int:
+        nonlocal seq
+        seq += 1
+        return seq
+
+    async def on_pcm(chunk: bytes) -> None:
+        sent_pcm.append(chunk)
+
+    async def fake_stream(query: str, source: str):
+        _ = (query, source)
+        yield b"\x00\x40" * 4
+        await asyncio.sleep(0.01)
+        yield b"\x00\x40" * 4
+
+    mc = MusicController(
+        on_pcm_chunk=on_pcm,
+        output_mode="robot",
+        volume=50,
+        duck_gain=0.2,
+        media_key_fn=lambda act: (media_keys.append(act) or True),
+        open_url_fn=lambda url: (opened_urls.append(url) or True),
+        stream_factory=fake_stream,
+    )
+
+    # Stream to robot speaker + auto-duck when AI speaks
+    mc.notify_ai_speaking(duration_s=1.0)
+    res, cmds = await mc.handle_tool_call({"action": "play", "query": "lofi", "source": "youtube"}, next_seq)
+    assert res["output"] == "robot"
+    assert cmds[0]["op"] == "emote"
+    await asyncio.sleep(0.05)
+    assert len(sent_pcm) == 2
+    # +16384 * 0.5 (volume) * 0.2 (duck) = +1638 (0x0666 LE -> \x66\x06)
+    assert sent_pcm[0][:2] == b"\x66\x06"
+
+    # Switch to PC speakers and control Spotify / media keys
+    res2, _ = await mc.handle_tool_call({"action": "set_output", "output": "pc"}, next_seq)
+    assert res2["output"] == "pc"
+    res3, cmds3 = await mc.handle_tool_call({"action": "play", "query": "daft punk", "source": "spotify"}, next_seq)
+    assert res3["output"] == "pc"
+    assert "open.spotify.com/search/daft+punk" in opened_urls[0]
+    assert cmds3[0]["val"] == "happy"
+
+    await mc.handle_tool_call({"action": "next"}, next_seq)
+    assert media_keys == ["next"]
+    await mc.stop()
+
+
+@pytest.mark.asyncio
+async def test_relay_routes_control_music_tool_call() -> None:
+    opened_urls: list[str] = []
+    downlink = [
+        LiveToolCall(
+            call_id="m1",
+            name="control_music",
+            args={"action": "play", "query": "lofi beats", "source": "spotify", "output": "pc"},
+        )
+    ]
+    mock_session = MockLiveSession(downlink_events=downlink)
+
+    @asynccontextmanager
+    async def mock_factory():
+        try:
+            yield mock_session
+        finally:
+            mock_session.close()
+
+    relay = RelayServer(
+        session_factory=mock_factory,
+        music_factory=lambda send_pcm: MusicController(
+            on_pcm_chunk=send_pcm,
+            output_mode="pc",
+            open_url_fn=lambda url: (opened_urls.append(url) or True),
+        ),
+    )
+
+    async with serve(relay.handle_client, "127.0.0.1", 0) as ws_server:
+        port = ws_server.sockets[0].getsockname()[1]
+        async with websockets.connect(f"ws://127.0.0.1:{port}", proxy=None) as client:
+            cmd = json.loads(await asyncio.wait_for(client.recv(), timeout=2.0))
+            assert cmd == {"t": "cmd", "seq": 1, "op": "emote", "val": "happy", "ms": 2500}
+            await asyncio.sleep(0.05)
+
+    assert len(opened_urls) == 1
+    assert "open.spotify.com/search/lofi+beats" in opened_urls[0]
+    assert mock_session.tool_responses[0][0] == "m1"
+    assert mock_session.tool_responses[0][2]["status"] == "ok"
 
 
 @pytest.mark.asyncio
