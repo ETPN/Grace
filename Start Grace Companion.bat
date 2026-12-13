@@ -11,47 +11,55 @@ if exist "%SCRIPT_DIR%\relay\server.py" (
     set "APP_DIR=%LOCALAPPDATA%\GraceCompanion"
 )
 
-for /f "usebackq delims=" %%i in (`powershell -NoProfile -Command "(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceAlias -notmatch 'Loopback|vEthernet' -and $_.IPAddress -notlike '169.254.*' } | Select-Object -First 1 -ExpandProperty IPAddress)"`) do set "LAN_IP=%%i"
-if "%LAN_IP%"=="" set "LAN_IP=<your-PC-IP>"
+for /f "usebackq delims=" %%i in (`powershell -NoProfile -Command "try { (Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceAlias -notmatch 'Loopback|vEthernet' -and $_.IPAddress -notlike '169.254.*' } | Select-Object -First 1 -ExpandProperty IPAddress) } catch {}" 2^>nul`) do set "LAN_IP=%%i"
+if "%LAN_IP%"=="" set "LAN_IP=your-PC-IP"
 
 powershell -NoProfile -Command "try { $r = Invoke-WebRequest -Uri 'http://127.0.0.1:8080/api/status' -UseBasicParsing -TimeoutSec 1; exit 0 } catch { exit 1 }" >nul 2>&1
-if %errorlevel%==0 (
-    echo ========================================================
-    echo   Grace Companion Hub is already running!
-    echo ========================================================
-    echo   Opening Dashboard:         http://localhost:8080
-    echo   This PC's LAN IP:          %LAN_IP%
-    echo   (Use Auto-Find Grace or enter Grace's IP in the Dashboard)
-    echo ========================================================
-    start "" "http://localhost:8080"
-    timeout /t 3 >nul
-    exit /b 0
-)
+if errorlevel 1 goto :check_install
+echo ========================================================
+echo   Grace Companion Hub is already running!
+echo ========================================================
+echo   Opening Dashboard:         http://localhost:8080
+echo   This PC's LAN IP:          %LAN_IP%
+echo   Use Auto-Find Grace or enter Grace's IP in the Dashboard
+echo ========================================================
+start "" "http://localhost:8080"
+timeout /t 3 >nul
+exit /b 0
 
+:check_install
+if not exist "%APP_DIR%\relay\server.py" goto :download_relay
+if /i "%APP_DIR%"=="%LOCALAPPDATA%\GraceCompanion" goto :update_relay
+goto :after_sync
+
+:download_relay
+echo ========================================================
+echo   First-Time Setup: Grace Companion
+echo ========================================================
+echo [###.........] 25%%  Downloading Grace Companion from GitHub...
+if not exist "%APP_DIR%" mkdir "%APP_DIR%"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$zip = Join-Path $env:TEMP 'grace_companion.zip'; $tmp = Join-Path $env:TEMP 'grace_companion_extract'; if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }; Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/ETPN/WannaBeVector/archive/refs/heads/main.zip' -OutFile $zip; Expand-Archive -Path $zip -DestinationPath $tmp -Force; $src = Join-Path $tmp 'WannaBeVector-main\relay'; $dst = Join-Path $env:LOCALAPPDATA 'GraceCompanion\relay'; if (-not (Test-Path $dst)) { New-Item -ItemType Directory -Path $dst -Force | Out-Null }; Copy-Item -Path (Join-Path $src '*') -Destination $dst -Recurse -Force; Remove-Item $zip -Force -ErrorAction SilentlyContinue; Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue"
 if not exist "%APP_DIR%\relay\server.py" (
-    echo ========================================================
-    echo   First-Time Setup: Grace Companion
-    echo ========================================================
-    echo [###.........] 25%%  Downloading Grace Companion from GitHub...
-    if not exist "%APP_DIR%" mkdir "%APP_DIR%"
-    powershell -NoProfile -ExecutionPolicy Bypass -Command "$zip = Join-Path $env:TEMP 'grace_companion.zip'; $tmp = Join-Path $env:TEMP 'grace_companion_extract'; if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }; Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/ETPN/WannaBeVector/archive/refs/heads/main.zip' -OutFile $zip; Expand-Archive -Path $zip -DestinationPath $tmp -Force; $src = Join-Path $tmp 'WannaBeVector-main\relay'; $dst = Join-Path $env:LOCALAPPDATA 'GraceCompanion\relay'; if (-not (Test-Path $dst)) { New-Item -ItemType Directory -Path $dst -Force | Out-Null }; Copy-Item -Path (Join-Path $src '*') -Destination $dst -Recurse -Force; Remove-Item $zip -Force -ErrorAction SilentlyContinue; Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue"
-    if not exist "%APP_DIR%\relay\server.py" (
-        echo.
-        echo [ERROR] Could not download Grace Companion. Check your internet connection and try again.
-        pause
-        exit /b 1
-    )
-) else if /i "%APP_DIR%"=="%LOCALAPPDATA%\GraceCompanion" (
-    echo Checking for Grace Companion updates...
-    powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $zip = Join-Path $env:TEMP 'grace_companion.zip'; $tmp = Join-Path $env:TEMP 'grace_companion_extract'; if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }; $ts = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 -Uri ('https://github.com/ETPN/WannaBeVector/archive/refs/heads/main.zip?ts=' + $ts) -OutFile $zip; Expand-Archive -Path $zip -DestinationPath $tmp -Force; $src = Join-Path $tmp 'WannaBeVector-main\relay'; $dst = Join-Path $env:LOCALAPPDATA 'GraceCompanion\relay'; if (-not (Test-Path $dst)) { New-Item -ItemType Directory -Path $dst -Force | Out-Null }; Copy-Item -Path (Join-Path $src '*') -Destination $dst -Recurse -Force; Remove-Item $zip -Force -ErrorAction SilentlyContinue; Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue; Write-Host 'Updated Grace Companion to latest version.' } catch { Write-Host '[WARN] Could not check for updates; starting installed version.' }"
+    echo.
+    echo [ERROR] Could not download Grace Companion. Check your internet connection and try again.
+    pause
+    exit /b 1
 )
+goto :after_sync
+
+:update_relay
+echo Checking for Grace Companion updates...
+powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $zip = Join-Path $env:TEMP 'grace_companion.zip'; $tmp = Join-Path $env:TEMP 'grace_companion_extract'; if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }; $ts = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 -Uri ('https://github.com/ETPN/WannaBeVector/archive/refs/heads/main.zip?ts=' + $ts) -OutFile $zip; Expand-Archive -Path $zip -DestinationPath $tmp -Force; $src = Join-Path $tmp 'WannaBeVector-main\relay'; $dst = Join-Path $env:LOCALAPPDATA 'GraceCompanion\relay'; if (-not (Test-Path $dst)) { New-Item -ItemType Directory -Path $dst -Force | Out-Null }; Copy-Item -Path (Join-Path $src '*') -Destination $dst -Recurse -Force; Remove-Item $zip -Force -ErrorAction SilentlyContinue; Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue; Write-Host 'Updated Grace Companion to latest version.' } catch { Write-Host '[WARN] Could not check for updates; starting installed version.' }"
+goto :after_sync
+
+:after_sync
 
 set "PY_CMD="
 py -3 -c "import sys" >nul 2>&1
 if %errorlevel%==0 set "PY_CMD=py -3"
 if "%PY_CMD%"=="" (
     python -c "import sys" >nul 2>&1
-    if %errorlevel%==0 set "PY_CMD=python"
+    if not errorlevel 1 set "PY_CMD=python"
 )
 
 if "%PY_CMD%"=="" (
@@ -59,10 +67,10 @@ if "%PY_CMD%"=="" (
     echo   Python 3 is required. Installing automatically...
     echo ========================================================
     where winget >nul 2>&1
-    if %errorlevel%==0 (
+    if not errorlevel 1 (
         winget install -e --id Python.Python.3.12 --accept-package-agreements --accept-source-agreements
         py -3 -c "import sys" >nul 2>&1
-        if %errorlevel%==0 set "PY_CMD=py -3"
+        if not errorlevel 1 set "PY_CMD=py -3"
     )
 )
 
@@ -100,7 +108,7 @@ echo   Grace Companion Hub
 echo ========================================================
 echo   Open Companion Dashboard:  http://localhost:8080
 echo   This PC's LAN IP:          %LAN_IP%
-echo   (Use Auto-Find Grace or enter Grace's IP in the Dashboard to pair)
+echo   Use Auto-Find Grace or enter Grace's IP in the Dashboard to pair
 echo   Keep this window open while using YouTube Music,
 echo   Spotify, or live voice.
 echo ========================================================
@@ -111,5 +119,8 @@ echo.
 cd /d "%APP_DIR%"
 start "" /b powershell -NoProfile -Command "Start-Sleep 2; Start-Process 'http://localhost:8080'"
 "%APP_DIR%\.venv\Scripts\python.exe" "%APP_DIR%\relay\server.py"
-
+if errorlevel 1 (
+    echo.
+    echo [ERROR] Grace Companion Hub exited with an error.
+)
 pause
