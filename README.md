@@ -1,0 +1,71 @@
+# WannaBeVector
+
+Dual ESP32-S3 N16R8 Vector-style desktop robot with LVGL procedural eyes, hardware cliff/pickup reflexes, OV2640 vision, I2S audio, and a Python Gemini Live API WebSocket relay.
+
+## Architecture
+
+- **`firmware/node_a_body/` (Node A — Body & Reflexes, Wi-Fi OFF):**
+  - `ST7789` IPS display (SPI2/FSPI, LVGL 8.4 procedural eyes across 8 moods)
+  - `TB6612FNG` dual tread driver + `HEAD_TILT` / `LIFT_ARM` 50 Hz servos
+  - 4x active-LOW IR cliff sensors, `VL53L0X` ToF, `MPU6050` IMU, capacitive touch, battery ADC
+  - Dedicated `task_safety` FreeRTOS reflex task + offline desk-pet behavior tree
+- **`firmware/node_b_comms/` (Node B — Comms, Audio & Vision, Wi-Fi ON):**
+  - `INMP441` I2S0 mic (16 kHz mono -> WS `0x01`)
+  - `MAX98357A` I2S1 amp (24 kHz mono <- WS `0x01`)
+  - `OV2640` DVP camera (320x240 JPEG @ 1 FPS -> WS `0x02`)
+  - WebSocket client + 1 Mbps NDJSON UART1 bridge to Node A
+- **`relay/` (LAN Python Bridge):**
+  - `websockets` + `google-genai` Gemini Live API session with tool calling (`set_expression`, `move_treads`, `move_head_and_lift`) and a `fallback_local_llm()` hook.
+- **`protocol/schema.json`:** Single source of truth for NDJSON commands/events and binary WebSocket framing.
+
+## Pinout Summary (ESP32-S3 N16R8)
+
+Both boards avoid `0, 3, 19, 20, 26-37, 43, 44, 45, 46, 48`.
+
+### Node A (`firmware/node_a_body/src/pins.h`)
+| Subsystem | Signal | GPIO |
+|---|---|---|
+| ST7789 IPS | CS / MOSI / SCLK / DC / RST / BLK | `10 / 11 / 12 / 13 / 14 / 21` |
+| TB6612FNG | PWMA / AIN1 / AIN2 / BIN1 / BIN2 / PWMB | `4 / 5 / 6 / 15 / 16 / 17` |
+| Servos | HEAD_TILT / LIFT_ARM | `18 / 38` |
+| I2C (400 kHz) | SDA / SCL | `8 / 9` |
+| Cliff IR (4x) | FL / FR / RL / RR | `39 / 40 / 41 / 42` |
+| Touch / ADC | PET_TOUCH / VBAT_ADC | `2 / 1` |
+| UART1 (1 Mbps) | TX / RX | `47 / 7` |
+
+### Node B (`firmware/node_b_comms/src/pins.h`)
+| Subsystem | Signal | GPIO |
+|---|---|---|
+| OV2640 DVP | SIOD / SIOC / VSYNC / HREF / XCLK / PCLK | `4 / 5 / 6 / 7 / 15 / 13` |
+| OV2640 Data | D0–D7 (Y2–Y9) | `11, 9, 8, 10, 12, 18, 17, 16` |
+| INMP441 (I2S0) | SCK / WS / SD | `39 / 40 / 41` |
+| MAX98357A (I2S1) | BCLK / LRC / DIN | `1 / 2 / 42` |
+| UART1 (1 Mbps) | TX / RX | `47 / 21` |
+| Spare | FREE_1 / FREE_2 | `14 / 38` |
+
+## Power Rail (2S LiPo / Li-ion, 7.4V Nominal)
+- **Logic Rail (5V / 3A Buck + 1000 uF bulk cap):** Node A `5V`, Node B `5V`, MAX98357A `VIN`.
+- **Actuator Rail (5V–6V / 3A Buck):** TB6612FNG `VM` and both micro servos.
+- **Common Ground:** Single star ground tying battery GND, both buck GNDs, Node A GND, and Node B GND.
+
+## Customizing Hardware After Unboxing
+- Display resolution/orientation & IMU options live in `firmware/node_a_body/src/config.h` (and `firmware/node_a_body/platformio.ini` build flags).
+- Pin assignments live in `firmware/node_a_body/src/pins.h` and `firmware/node_b_comms/src/pins.h` with compile-time forbidden-GPIO checks.
+
+## Setup, Build & Test
+
+### 1. Secrets (never commit!)
+- Copy `relay/.env.example` to `relay/.env` and set `GEMINI_API_KEY`.
+- Copy `firmware/node_b_comms/src/secrets.h.example` to `firmware/node_b_comms/src/secrets.h` and set your Wi-Fi SSID, password, and relay IP.
+
+### 2. Build Firmware
+```powershell
+.\.pio-venv\Scripts\pio.exe run -d firmware\node_a_body
+.\.pio-venv\Scripts\pio.exe run -d firmware\node_b_comms
+```
+
+### 3. Run Relay Tests & Server
+```powershell
+.\.venv\Scripts\pytest.exe relay\tests\test_relay.py -v
+.\.venv\Scripts\python.exe relay\server.py
+```

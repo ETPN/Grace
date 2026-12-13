@@ -1,0 +1,20 @@
+# PlatformIO
+.pio/
+.pio-venv/
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Secrets & local config (NEVER commit to public repo)
+.env
+relay/.env
+firmware/node_b_comms/src/secrets.h
+
+# IDE & OS
+.vscode/
+.DS_Store
+Thumbs.db

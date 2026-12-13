@@ -1,0 +1,174 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ETPN/WannaBeVector/protocol/schema.json",
+  "title": "WannaBeVector Dual-ESP32-S3 Protocol",
+  "description": "Single source of truth for Node B <-> Node A 1 Mbps NDJSON UART1 packets and Node B <-> Relay WebSocket frames.",
+  "x-transport": {
+    "uart1": {
+      "baud": 1000000,
+      "framing": "NDJSON",
+      "config": "8N1"
+    },
+    "websocket": {
+      "binary_frames": {
+        "0x01": {
+          "name": "PCM_AUDIO",
+          "uplink": "16kHz 16-bit signed LE mono, 20ms chunks (640 bytes)",
+          "downlink": "24kHz 16-bit signed LE mono from Gemini Live"
+        },
+        "0x02": {
+          "name": "JPEG_IMAGE",
+          "uplink": "OV2640 320x240 JPEG Q=12 at 1 FPS when active or on demand"
+        }
+      }
+    }
+  },
+  "oneOf": [
+    { "$ref": "#/$defs/cmd_emote" },
+    { "$ref": "#/$defs/cmd_drive" },
+    { "$ref": "#/$defs/cmd_head" },
+    { "$ref": "#/$defs/cmd_lift" },
+    { "$ref": "#/$defs/cmd_stop" },
+    { "$ref": "#/$defs/cmd_net" },
+    { "$ref": "#/$defs/evt_cliff" },
+    { "$ref": "#/$defs/evt_picked_up" },
+    { "$ref": "#/$defs/evt_petted" },
+    { "$ref": "#/$defs/evt_obstacle" },
+    { "$ref": "#/$defs/stat_heartbeat" }
+  ],
+  "$defs": {
+    "mood_enum": {
+      "type": "string",
+      "enum": [
+        "neutral",
+        "happy",
+        "curious",
+        "listening",
+        "speaking",
+        "sleepy",
+        "startled",
+        "angry"
+      ]
+    },
+    "cmd_emote": {
+      "type": "object",
+      "required": ["t", "seq", "op", "val"],
+      "properties": {
+        "t": { "const": "cmd" },
+        "seq": { "type": "integer", "minimum": 0 },
+        "op": { "const": "emote" },
+        "val": { "$ref": "#/$defs/mood_enum" },
+        "ms": { "type": "integer", "minimum": 500, "maximum": 5000 }
+      },
+      "additionalProperties": false
+    },
+    "cmd_drive": {
+      "type": "object",
+      "required": ["t", "seq", "op", "l", "r", "ms"],
+      "properties": {
+        "t": { "const": "cmd" },
+        "seq": { "type": "integer", "minimum": 0 },
+        "op": { "const": "drive" },
+        "l": { "type": "integer", "minimum": -255, "maximum": 255 },
+        "r": { "type": "integer", "minimum": -255, "maximum": 255 },
+        "ms": { "type": "integer", "minimum": 1, "maximum": 2000 }
+      },
+      "additionalProperties": false
+    },
+    "cmd_head": {
+      "type": "object",
+      "required": ["t", "seq", "op", "deg"],
+      "properties": {
+        "t": { "const": "cmd" },
+        "seq": { "type": "integer", "minimum": 0 },
+        "op": { "const": "head" },
+        "deg": { "type": "integer", "minimum": -20, "maximum": 45 }
+      },
+      "additionalProperties": false
+    },
+    "cmd_lift": {
+      "type": "object",
+      "required": ["t", "seq", "op", "deg"],
+      "properties": {
+        "t": { "const": "cmd" },
+        "seq": { "type": "integer", "minimum": 0 },
+        "op": { "const": "lift" },
+        "deg": { "type": "integer", "minimum": 0, "maximum": 90 }
+      },
+      "additionalProperties": false
+    },
+    "cmd_stop": {
+      "type": "object",
+      "required": ["t", "seq", "op"],
+      "properties": {
+        "t": { "const": "cmd" },
+        "seq": { "type": "integer", "minimum": 0 },
+        "op": { "const": "stop" }
+      },
+      "additionalProperties": false
+    },
+    "cmd_net": {
+      "type": "object",
+      "required": ["t", "seq", "op", "online"],
+      "properties": {
+        "t": { "const": "cmd" },
+        "seq": { "type": "integer", "minimum": 0 },
+        "op": { "const": "net" },
+        "online": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "evt_cliff": {
+      "type": "object",
+      "required": ["t", "ev", "mask"],
+      "properties": {
+        "t": { "const": "evt" },
+        "ev": { "const": "CLIFF" },
+        "mask": { "type": "integer", "minimum": 0, "maximum": 15 }
+      },
+      "additionalProperties": false
+    },
+    "evt_picked_up": {
+      "type": "object",
+      "required": ["t", "ev", "val"],
+      "properties": {
+        "t": { "const": "evt" },
+        "ev": { "const": "PICKED_UP" },
+        "val": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "evt_petted": {
+      "type": "object",
+      "required": ["t", "ev", "ms"],
+      "properties": {
+        "t": { "const": "evt" },
+        "ev": { "const": "PETTED" },
+        "ms": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "evt_obstacle": {
+      "type": "object",
+      "required": ["t", "ev", "mm"],
+      "properties": {
+        "t": { "const": "evt" },
+        "ev": { "const": "OBSTACLE" },
+        "mm": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "stat_heartbeat": {
+      "type": "object",
+      "required": ["t", "vbat", "mode", "head", "lift"],
+      "properties": {
+        "t": { "const": "stat" },
+        "vbat": { "type": "number", "minimum": 0 },
+        "mode": { "type": "string", "enum": ["SAFETY", "ONLINE", "OFFLINE"] },
+        "head": { "type": "integer" },
+        "lift": { "type": "integer" }
+      },
+      "additionalProperties": false
+    }
+  }
+}

@@ -1,0 +1,23 @@
+# WannaBeVector — Approved Design Document
+
+**Date:** 2026-12-13  
+**Approach:** Approach 1 — Full 4-Milestone Build + Verified Toolchains
+
+## Intent & Why
+Build a complete, public-safe, compile-verified dual ESP32-S3 N16R8 Vector-style desktop robot repository (`ETPN/WannaBeVector`) with a local Python Gemini Live API relay so firmware and relay code are ready to flash and test as soon as the hardware arrives.
+
+## Approaches Considered
+1. **Full 4-Milestone Build + Verified Toolchains (Selected):** Scaffold `AGENTS.md`, `protocol/schema.json`, both Node A & Node B PlatformIO projects, and the Python relay + `pytest` suite, verifying `pio run` and `pytest` upfront with isolated hardware defaults (`240x240` ST7789, `MPU6050`).
+2. **Protocol + Relay First, Firmware After Unboxing:** Faster initial setup, but leaves firmware unbuilt and unverified until hardware arrives.
+3. **Node A Eyes & Safety Bench-Test First:** Quickest visible screen test, but defers Node B and Gemini Live relay integration.
+
+## Hardware Defaults & Flexibility
+All hardware-specific parameters are isolated so they can be changed at any time after unboxing:
+- `ST7789` default resolution: `240x240` (`firmware/node_a_body/src/config.h` & `platformio.ini`).
+- Default IMU: `MPU6050` (`config.h`).
+- Pinouts: `firmware/node_a_body/src/pins.h` and `firmware/node_b_comms/src/pins.h` with `static_assert` forbidden-GPIO guards.
+
+## Verification Gates
+- `pio run -d firmware/node_a_body` succeeds cleanly.
+- `pio run -d firmware/node_b_comms` succeeds cleanly.
+- `pytest relay/tests/test_relay.py -v` passes all unit and async WebSocket integration tests.
