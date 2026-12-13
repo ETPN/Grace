@@ -1,0 +1,178 @@
+#include "uart_link.h"
+#include "pins.h"
+#include "config.h"
+#include "robot_state.h"
+#include "eyes_lvgl.h"
+#include "motion_safety.h"
+
+#include <ArduinoJson.h>
+
+namespace {
+
+char rx_line[512];
+size_t rx_len = 0;
+
+void handle_command_line(const char* line) {
+    JsonDocument doc;
+    DeserializationError err = deserializeJson(doc, line);
+    if (err) {
+        return;
+    }
+
+    const char* t = doc["t"];
+    if (!t || strcmp(t, "cmd") != 0) {
+        return;
+    }
+
+    const char* op = doc["op"];
+    if (!op) {
+        return;
+    }
+
+    uint32_t now = millis();
+    if (xSemaphoreTake(g_state.mutex, pdMS_TO_TICKS(5)) == pdTRUE) {
+        g_state.last_net_hb_ms = now;
+        g_state.last_interaction_ms = now;
+        xSemaphoreGive(g_state.mutex);
+    }
+
+    if (strcmp(op, "emote") == 0) {
+        const char* val = doc["val"] | "neutral";
+        uint32_t ms = doc["ms"] | 0;
+        eyes_set_mood(parse_eye_mood(val), ms);
+    } else if (strcmp(op, "drive") == 0) {
+        int l = doc["l"] | 0;
+        int r = doc["r"] | 0;
+        uint32_t ms = doc["ms"] | 200;
+        motion_drive(l, r, ms);
+    } else if (strcmp(op, "head") == 0) {
+        int deg = doc["deg"] | 0;
+        motion_set_head(deg);
+    } else if (strcmp(op, "lift") == 0) {
+        int deg = doc["deg"] | 0;
+        motion_set_lift(deg);
+    } else if (strcmp(op, "stop") == 0) {
+        motion_stop();
+    } else if (strcmp(op, "net") == 0) {
+        bool online = doc["online"] | false;
+        if (xSemaphoreTake(g_state.mutex, pdMS_TO_TICKS(5)) == pdTRUE) {
+            g_state.net_online = online;
+            g_state.last_net_hb_ms = now;
+            if (!g_state.safety_override) {
+                g_state.mode = online ? RobotMode::ONLINE_AGENT : RobotMode::OFFLINE_PET;
+            }
+            xSemaphoreGive(g_state.mutex);
+        }
+    }
+}
+
+void send_event_packet(const RobotEvent& evt) {
+    JsonDocument doc;
+    doc["t"] = "evt";
+    switch (evt.type) {
+        case EventType::CLIFF:
+            doc["ev"] = "CLIFF";
+            doc["mask"] = evt.mask;
+            break;
+        case EventType::PICKED_UP:
+            doc["ev"] = "PICKED_UP";
+            doc["val"] = evt.flag;
+            break;
+        case EventType::PETTED:
+            doc["ev"] = "PETTED";
+            doc["ms"] = evt.ms;
+            break;
+        case EventType::OBSTACLE:
+            doc["ev"] = "OBSTACLE";
+            doc["mm"] = evt.mm;
+            break;
+    }
+    serializeJson(doc, Serial1);
+    Serial1.write('\n');
+}
+
+void send_stat_heartbeat() {
+    float vbat = 0.0f;
+    RobotMode mode = RobotMode::OFFLINE_PET;
+    int head = 0;
+    int lift = 0;
+
+    if (xSemaphoreTake(g_state.mutex, pdMS_TO_TICKS(5)) == pdTRUE) {
+        vbat = g_state.vbat;
+        mode = g_state.mode;
+        head = g_state.head_deg;
+        lift = g_state.lift_deg;
+        xSemaphoreGive(g_state.mutex);
+    }
+
+    JsonDocument doc;
+    doc["t"] = "stat";
+    doc["vbat"] = roundf(vbat * 100.0f) / 100.0f;
+    doc["mode"] = robot_mode_str(mode);
+    doc["head"] = head;
+    doc["lift"] = lift;
+    serializeJson(doc, Serial1);
+    Serial1.write('\n');
+}
+
+} // namespace
+
+void uart_link_init() {
+    Serial1.begin(UART1_BAUD, SERIAL_8N1, PIN_UART1_RX, PIN_UART1_TX);
+    Serial1.setRxBufferSize(1024);
+}
+
+void task_uart(void* param) {
+    (void)param;
+    uint32_t last_stat_ms = 0;
+
+    for (;;) {
+        while (Serial1.available() > 0) {
+            int c = Serial1.read();
+            if (c < 0) break;
+            if (c == '\n') {
+                rx_line[rx_len] = '\0';
+                if (rx_len > 0) {
+                    handle_command_line(rx_line);
+                }
+                rx_len = 0;
+            } else if (c != '\r') {
+                if (rx_len < sizeof(rx_line) - 1) {
+                    rx_line[rx_len++] = static_cast<char>(c);
+                } else {
+                    rx_len = 0; // Overflow guard: drop malformed line
+                }
+            }
+        }
+
+        // Check heartbeat timeout -> drop back to OFFLINE_PET
+        uint32_t now = millis();
+        if (xSemaphoreTake(g_state.mutex, pdMS_TO_TICKS(5)) == pdTRUE) {
+            if (!g_state.safety_override &&
+                g_state.mode == RobotMode::ONLINE_AGENT &&
+                (now - g_state.last_net_hb_ms > HEARTBEAT_TIMEOUT_MS)) {
+                g_state.net_online = false;
+                g_state.mode = RobotMode::OFFLINE_PET;
+            }
+            xSemaphoreGive(g_state.mutex);
+        }
+
+        // Drain queued hardware events
+        RobotEvent evt;
+        while (g_state.event_queue != nullptr &&
+               xQueueReceive(g_state.event_queue, &evt, 0) == pdTRUE) {
+            send_event_packet(evt);
+            if (evt.type == EventType::PETTED) {
+                eyes_set_mood(EyeMood::HAPPY, 2000);
+            }
+        }
+
+        // Emit 1 Hz status heartbeat
+        if (now - last_stat_ms >= STAT_INTERVAL_MS) {
+            last_stat_ms = now;
+            send_stat_heartbeat();
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+}

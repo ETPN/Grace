@@ -1,5 +1,7 @@
 #pragma once
 
+#include <stdint.h>
+
 // Hardware & Behavior Defaults for Node A
 // Edit these after unboxing if your display or IMU differs.
 
