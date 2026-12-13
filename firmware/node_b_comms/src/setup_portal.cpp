@@ -196,27 +196,31 @@ summary{cursor:pointer;font-size:12px;color:var(--m)}
 
         <div id="yt-box" class="recap">
           <div class="bw"><div style="font-weight:600">YouTube Music Account</div><span id="nb-yt-badge" class="tag">Not signed in</span></div>
-          <div id="nb-yt-out" class="r">
-            <button class="p" onclick="startHubYtLogin()">Sign in with YouTube Music</button>
-            <span class="sub">TV code at google.com/device</span>
+          <span class="sub">Pick your browser to open YouTube Music and sign in (no API keys needed):</span>
+          <div class="r" id="mbrs">
+            <button class="p" onclick="pickBr('chrome', true)" data-br="chrome">Sign in with Chrome</button>
+            <button onclick="pickBr('edge', true)" data-br="edge">Edge</button>
+            <button onclick="pickBr('firefox', true)" data-br="firefox">Firefox</button>
+            <button onclick="pickBr('brave', true)" data-br="brave">Brave</button>
+            <button onclick="pickBr('', true)" data-br="">None</button>
           </div>
-          <div id="nb-yt-pend" class="hid" style="display:grid;gap:6px">
-            <div class="bw"><span class="sub">Enter code at <a id="nb-yt-url" href="https://www.google.com/device" target="_blank" style="color:var(--a)">google.com/device</a>:</span><strong id="nb-yt-code" style="font-size:16px;letter-spacing:2px;color:var(--a)">—</strong></div>
-            <span class="sub">Waiting for phone approval...</span>
-          </div>
-          <div id="nb-yt-in" class="hid bw">
-            <span style="color:var(--ok);font-weight:600">Signed in &middot; YouTube Music</span>
-            <button onclick="disconnectHubAuth('ytmusic')">Sign Out</button>
-          </div>
+          <a href="https://music.youtube.com" target="_blank" style="color:var(--a);font-size:12px">Open YouTube Music &#8599;</a>
           <div id="nb-yt-msg" class="msg"></div>
           <details>
-            <summary>Or use PC browser sign-in (Chrome / Edge / Firefox / Brave)</summary>
-            <div class="r" id="mbrs" style="margin-top:8px">
-              <button onclick="pickBr('chrome')" data-br="chrome">Chrome</button>
-              <button onclick="pickBr('edge')" data-br="edge">Edge</button>
-              <button onclick="pickBr('firefox')" data-br="firefox">Firefox</button>
-              <button onclick="pickBr('brave')" data-br="brave">Brave</button>
-              <button onclick="pickBr('')" data-br="">None</button>
+            <summary>Advanced: TV Device Code Sign-In</summary>
+            <div style="display:grid;gap:8px;margin-top:8px">
+              <div id="nb-yt-out" class="r">
+                <button onclick="startHubYtLogin()">Sign in with YouTube Music</button>
+                <span class="sub">TV code at google.com/device</span>
+              </div>
+              <div id="nb-yt-pend" class="hid" style="display:grid;gap:6px">
+                <div class="bw"><span class="sub">Enter code at <a id="nb-yt-url" href="https://www.google.com/device" target="_blank" style="color:var(--a)">google.com/device</a>:</span><strong id="nb-yt-code" style="font-size:16px;letter-spacing:2px;color:var(--a)">—</strong></div>
+                <span class="sub">Waiting for phone approval...</span>
+              </div>
+              <div id="nb-yt-in" class="hid bw">
+                <span style="color:var(--ok);font-weight:600">Signed in &middot; YouTube Music</span>
+                <button onclick="disconnectHubAuth('ytmusic')">Sign Out</button>
+              </div>
             </div>
           </details>
           <div class="r">
@@ -344,10 +348,25 @@ function pickMus(s){
   if(s==="spotify"||s==="pandora")pickOut("pc");
   syncMusUi();
 }
-function pickBr(b){
+function pickBr(b,userClick=false){
   mbr=b;
   document.querySelectorAll("#mbrs button").forEach(el=>el.className=el.dataset.br===b?"on":"");
+  const bg=document.getElementById("nb-yt-badge");
+  if(bg&&!ytAuthOk)bg.textContent=b?("Connected via "+b[0].toUpperCase()+b.slice(1)):"Not signed in";
   syncMusUi();
+  if(userClick){
+    const msg=document.getElementById("nb-yt-msg");
+    if(b){
+      window.open("https://music.youtube.com","_blank");
+      msg.textContent="Opened music.youtube.com — sign in there if needed, then tap Next.";
+    }else{
+      msg.textContent="Using free YouTube without account login.";
+    }
+    const base=hubBase();
+    if(!isApMode&&base){
+      fetchJsonTimeout(base+"/api/music/auth/browser/connect",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({browser:b})}).catch(()=>{});
+    }
+  }
 }
 function pickOut(o){
   mout=o;

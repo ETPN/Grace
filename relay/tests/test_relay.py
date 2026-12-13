@@ -10,6 +10,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 import sys
 from typing import Any
+import urllib.error
+import urllib.request
 
 import pytest
 import websockets
@@ -23,6 +25,7 @@ if str(RELAY_DIR) not in sys.path:
 from music import MusicController, build_service_url, build_ytdlp_command, scale_pcm16_le  # noqa: E402
 from music_auth import MusicAuthManager  # noqa: E402
 from wake_word import WakeWordGate  # noqa: E402
+from web_ui import start_web_dashboard  # noqa: E402
 from providers import (  # noqa: E402
     PROVIDER_REGISTRY,
     AudioChunkEvent,
@@ -833,3 +836,48 @@ async def test_relay_wake_word_gates_pcm_and_notifies_grace() -> None:
             assert cmd2["op"] == "say" and cmd2["text"] == "Listening..."
 
     assert received_audio == [b"HEY_GRACE", b"whats_the_weather"]
+
+
+@pytest.mark.asyncio
+async def test_web_dashboard_browser_music_connect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MUSIC_PREFERRED_SERVICE", "auto")
+    monkeypatch.setenv("YTDLP_COOKIES_BROWSER", "")
+    relay = RelayServer(env_path=tmp_path / ".env")
+    server = await start_web_dashboard(relay, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+
+    async def _post(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        payload = json.dumps(body).encode("utf-8")
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        try:
+            req = (
+                f"POST /api/music/auth/browser/connect HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{port}\r\n"
+                f"Content-Type: application/json\r\n"
+                f"Content-Length: {len(payload)}\r\n"
+                f"Connection: close\r\n\r\n"
+            ).encode("ascii") + payload
+            writer.write(req)
+            await writer.drain()
+            raw = await asyncio.wait_for(reader.read(), timeout=3.0)
+        finally:
+            writer.close()
+            await writer.wait_closed()
+        head, _, resp_body = raw.partition(b"\r\n\r\n")
+        status_code = int(head.split(b"\r\n", 1)[0].split(b" ")[1])
+        return status_code, json.loads(resp_body.decode("utf-8"))
+
+    try:
+        st, data = await _post({"browser": "chrome"})
+        assert st == 200
+        assert data["status"] == "connected"
+        assert data["browser"] == "chrome"
+        assert data["url"] == "https://music.youtube.com"
+        assert relay.get_masked_config()["music_cookies_browser"] == "chrome"
+
+        st_bad, data_bad = await _post({"browser": "badbrowser"})
+        assert st_bad == 400
+        assert "Unsupported browser" in data_bad["error"]
+    finally:
+        server.close()
+        await server.wait_closed()

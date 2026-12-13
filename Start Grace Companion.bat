@@ -24,6 +24,9 @@ if not exist "%APP_DIR%\relay\server.py" (
         pause
         exit /b 1
     )
+) else if /i "%APP_DIR%"=="%LOCALAPPDATA%\GraceCompanion" (
+    echo Checking for Grace Companion updates...
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $zip = Join-Path $env:TEMP 'grace_companion.zip'; $tmp = Join-Path $env:TEMP 'grace_companion_extract'; if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }; Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 -Uri 'https://github.com/ETPN/WannaBeVector/archive/refs/heads/main.zip' -OutFile $zip; Expand-Archive -Path $zip -DestinationPath $tmp -Force; $src = Join-Path $tmp 'WannaBeVector-main\relay'; $dst = Join-Path $env:LOCALAPPDATA 'GraceCompanion\relay'; Get-ChildItem -Path $src -Force | Where-Object { $_.Name -notin '.env','.ytmusic_oauth.json','.spotify_oauth.json','.venv' } | ForEach-Object { Copy-Item -Path $_.FullName -Destination (Join-Path $dst $_.Name) -Recurse -Force }; Remove-Item $zip -Force -ErrorAction SilentlyContinue; Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue } catch {}"
 )
 
 set "PY_CMD="

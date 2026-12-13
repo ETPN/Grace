@@ -8,6 +8,8 @@ import logging
 import urllib.parse
 from typing import TYPE_CHECKING, Any
 
+from music import ALLOWED_COOKIE_BROWSERS
+
 if TYPE_CHECKING:
     from server import RelayServer
 
@@ -236,36 +238,40 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
             <div style="font-weight:600">YouTube Music Account</div>
             <span id="yt-auth-badge" class="badge">Not signed in</span>
           </div>
-          <div id="yt-signed-out" class="row">
-            <button class="primary" onclick="startYtLogin()">Sign in with YouTube Music</button>
-            <span class="sub">TV-style sign-in at google.com/device (no password typed here)</span>
+          <span class="sub">Pick your browser to open YouTube Music and sign in (no API keys needed):</span>
+          <div class="row" id="browser-btns">
+            <button class="primary" onclick="pickBrowser('chrome', true)" data-br="chrome">Sign in with Chrome</button>
+            <button onclick="pickBrowser('edge', true)" data-br="edge">Edge</button>
+            <button onclick="pickBrowser('firefox', true)" data-br="firefox">Firefox</button>
+            <button onclick="pickBrowser('brave', true)" data-br="brave">Brave</button>
+            <button onclick="pickBrowser('', true)" data-br="">None (Free YT)</button>
           </div>
-          <div id="yt-pending" class="hidden" style="display:grid;gap:8px">
-            <div class="between">
-              <span class="sub">Enter this code at <a id="yt-dev-link" href="https://www.google.com/device" target="_blank" style="color:var(--accent)">google.com/device</a>:</span>
-              <strong id="yt-code" style="font-size:16px;letter-spacing:2px;color:var(--accent)">—</strong>
-            </div>
-            <span class="sub" id="yt-poll-msg">Waiting for approval on your phone or browser...</span>
-          </div>
-          <div id="yt-signed-in" class="hidden between">
-            <span style="color:var(--ok);font-weight:600">Signed in &middot; YouTube Music</span>
-            <button onclick="disconnectMusicAuth('ytmusic')">Sign Out</button>
-          </div>
+          <a href="https://music.youtube.com" target="_blank" rel="noopener" style="color:var(--accent);font-size:12px">Open YouTube Music manually &#8599;</a>
           <details>
-            <summary>First-time Google App Key (only if not in .env)</summary>
+            <summary>Advanced: TV Device Code Sign-In (requires Google Cloud OAuth key)</summary>
             <div style="display:grid;gap:8px;margin-top:8px">
-              <input id="yt-cid" placeholder="YTMUSIC_CLIENT_ID" />
-              <input id="yt-csec" type="password" placeholder="YTMUSIC_CLIENT_SECRET" />
-            </div>
-          </details>
-          <details>
-            <summary>Or use PC browser sign-in (Chrome / Edge / Firefox / Brave)</summary>
-            <div class="row" id="browser-btns" style="margin-top:8px">
-              <button onclick="pickBrowser('chrome')" data-br="chrome">Chrome</button>
-              <button onclick="pickBrowser('edge')" data-br="edge">Edge</button>
-              <button onclick="pickBrowser('firefox')" data-br="firefox">Firefox</button>
-              <button onclick="pickBrowser('brave')" data-br="brave">Brave</button>
-              <button onclick="pickBrowser('')" data-br="">None (Free YT)</button>
+              <div id="yt-signed-out" class="row">
+                <button onclick="startYtLogin()">Sign in with YouTube Music</button>
+                <span class="sub">TV-style sign-in at google.com/device</span>
+              </div>
+              <div id="yt-pending" class="hidden" style="display:grid;gap:8px">
+                <div class="between">
+                  <span class="sub">Enter this code at <a id="yt-dev-link" href="https://www.google.com/device" target="_blank" style="color:var(--accent)">google.com/device</a>:</span>
+                  <strong id="yt-code" style="font-size:16px;letter-spacing:2px;color:var(--accent)">—</strong>
+                </div>
+                <span class="sub" id="yt-poll-msg">Waiting for approval on your phone or browser...</span>
+              </div>
+              <div id="yt-signed-in" class="hidden between">
+                <span style="color:var(--ok);font-weight:600">Signed in &middot; YouTube Music</span>
+                <button onclick="disconnectMusicAuth('ytmusic')">Sign Out</button>
+              </div>
+              <details>
+                <summary>First-time Google App Key (only if not in .env)</summary>
+                <div style="display:grid;gap:8px;margin-top:8px">
+                  <input id="yt-cid" placeholder="YTMUSIC_CLIENT_ID" />
+                  <input id="yt-csec" type="password" placeholder="YTMUSIC_CLIENT_SECRET" />
+                </div>
+              </details>
             </div>
           </details>
           <div class="row" style="margin-top:4px">
@@ -501,11 +507,26 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       if (svc === "spotify" || svc === "pandora") pickWizOutput("pc");
     }
 
-    function pickBrowser(br) {
+    function updateYtAuthBadge() {
+      const b = document.getElementById("yt-auth-badge");
+      if (!b) return;
+      b.textContent = ytSignedIn
+        ? "Signed in"
+        : (selBrowser ? ("Connected via " + selBrowser[0].toUpperCase() + selBrowser.slice(1)) : "Not signed in");
+    }
+
+    async function pickBrowser(br, userClick = false) {
       selBrowser = br;
       document.querySelectorAll("#browser-btns button").forEach(b => {
         b.className = (b.dataset.br === br) ? "active" : "";
       });
+      updateYtAuthBadge();
+      if (userClick) {
+        if (br) window.open("https://music.youtube.com", "_blank", "noopener");
+        const res = await api("/api/music/auth/browser/connect", { browser: br });
+        document.getElementById("auth-msg").textContent = res.message || res.error || "";
+        refreshStatus();
+      }
     }
 
     function pickWizOutput(out) {
@@ -637,7 +658,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       if (!a) return;
       const ytOk = !!a.ytmusic_connected;
       ytSignedIn = ytOk;
-      document.getElementById("yt-auth-badge").textContent = ytOk ? "Signed in" : "Not signed in";
+      updateYtAuthBadge();
       document.getElementById("yt-signed-out").classList.toggle("hidden", ytOk || !!a.ytmusic_pending_code);
       document.getElementById("yt-pending").classList.toggle("hidden", ytOk || !a.ytmusic_pending_code);
       document.getElementById("yt-signed-in").classList.toggle("hidden", !ytOk);
@@ -876,6 +897,7 @@ async def _handle_http_client(
             "/api/music/auth/ytmusic/start",
             "/api/music/auth/ytmusic/poll",
             "/api/music/auth/ytmusic/disconnect",
+            "/api/music/auth/browser/connect",
             "/api/music/auth/spotify/start",
             "/api/music/auth/spotify/disconnect",
         ):
@@ -909,6 +931,23 @@ async def _handle_http_client(
                 writer.write(_json_response(200, "OK", await relay.music_auth.poll_ytmusic_device_login()))
             elif path == "/api/music/auth/ytmusic/disconnect":
                 writer.write(_json_response(200, "OK", relay.music_auth.disconnect_ytmusic()))
+            elif path == "/api/music/auth/browser/connect":
+                browser = str(payload.get("browser", "")).strip().lower()
+                if browser not in ALLOWED_COOKIE_BROWSERS:
+                    writer.write(_json_response(400, "Bad Request", {"error": f"Unsupported browser: {browser}"}))
+                else:
+                    relay.update_config({"music_service": "ytmusic", "music_cookies_browser": browser})
+                    msg = (
+                        f"Opened YouTube Music — sign into your Google account in {browser.capitalize()} if you aren't already, then come back here."
+                        if browser
+                        else "Switched to free YouTube (no account sign-in)."
+                    )
+                    writer.write(_json_response(200, "OK", {
+                        "status": "connected" if browser else "disconnected",
+                        "browser": browser,
+                        "url": "https://music.youtube.com" if browser else "",
+                        "message": msg,
+                    }))
             elif path == "/api/music/auth/spotify/start":
                 cid = str(payload.get("client_id", ""))
                 csec = str(payload.get("client_secret", ""))
