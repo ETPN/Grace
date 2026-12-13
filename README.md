@@ -10,6 +10,13 @@ Dual ESP32-S3 N16R8 Vector-style desktop robot with LVGL procedural eyes, hardwa
 | **Node B** *(and alternate Node A)* | Lonely Binary ESP32-S3 N16R8 Gold Edition (16MB Flash, 8MB PSRAM + breakout) | https://www.amazon.com/dp/B0FNQVZJ6D |
 | **Eyes Display** *(single round screen)* | Teyleten Robot 1.28" 240x240 Round IPS TFT (`GC9A01`, 3-pack) | https://www.amazon.com/dp/B0B7TFRNN1 |
 | **Sensors & Feedback Kit** | Lonely Binary 46-Sensor TinkerBlock Kit (`TK57`, `TK43`, `TK37`, `TK30`, etc.) | https://www.amazon.com/dp/B0GF212QHL · [Kit Docs](https://lonelybinary.com/en-us/products/esp32-s3-stem-learning-kit-46-sensor-modules) |
+| **I2S Microphone** | EC Buying `INMP441` MEMS I2S Mic (5-pack) | — |
+| **I2S Amp + Speaker** | NULLLAB `NS4168` I2S Amp + 3W Speaker Kit (2-pack, MAX98357A-compatible) | — |
+| **Emotion Backpack** | DIYmall `8x WS2812B` RGB LED Stick (10-pack, `GPIO 19`) | — |
+| **Cliff / Obstacle Sensors** | EC Buying `LM393` IR Obstacle Avoidance Modules (20-pack, 3.3V digital) | — |
+| **IMU (6-Axis)** | AELYSRC `MPU-6050` GY-521 (3-pack, I2C `0x68`) | — |
+| **Drivetrain** *(Phase 2)* | WWZMDiB `TB6612FNG` Dual Driver (4-pack) + Gebildet Yellow TT Motors & 65mm Wheels (4-pack) | — |
+| **Power System** | MakerFocus 3.7V 3000mAh LiPo (4-pack) + Teyleten USB-C 5V 2A Charge/Boost (10-pack, keep at `4.2V`) + ProCircFix `4.5-24V -> 3.3V` 1.8A Buck (5-pack) | — |
 
 ## Architecture
 
@@ -77,25 +84,32 @@ Everything in Phase 1 runs natively at **3.3V** (zero 5V boost needed).
 | `CS` | `GPIO 5` | Chip Select |
 | `RST` | `GPIO 4` | Reset |
 
-### 2. Optional TinkerBlock 3.3V Modules (from 46-piece kit)
-| Module | ESP-WROOM-32 Pin | Purpose (Phase 1 `MOBILITY_ENABLED=0`) |
+### 2. Emotion Backpack & TinkerBlock / Sensors
+| Module | ESP-WROOM-32 Pin | Power & Notes |
 |---|---|---|
-| `TK43` (TTP223 Touch) | `GPIO 33` | Head-petting sensor (`3V3`, `GND`, `SIGNAL -> 33`) |
-| `TK57` (Analog Optical) | `GPIO 34` (ADC1) | Front cliff/proximity (`3V3`, `GND`, `SIGNAL -> 34`; set `CLIFF_SENSORS_ENABLED=1`) |
-| `TK37` (Passive Buzzer) | `GPIO 25` | Vector-style mood chirps |
-| `TK30` (Vibration Motor) | `GPIO 26` | Physical purring when petted |
+| `8x WS2812B` LED Stick | `GPIO 19` (`DIN`) | `VCC -> 5V/VIN`, `GND -> GND` (mood-synced emotion backpack) |
+| `MPU-6050` GY-521 IMU | `SDA=21`, `SCL=22` | `VCC -> 3.3V`, `GND -> GND` (pickup tilt reflex) |
+| `TK43` (TTP223 Touch) | `GPIO 33` | `VCC -> 3.3V`, `GND -> GND` (head-petting sensor) |
+| `TK37` (Passive Buzzer) | `GPIO 25` | `VCC -> 3.3V` (Phase 1 chirps when `MOBILITY_ENABLED=0`) |
+| `TK30` (Vibration Motor) | `GPIO 26` | `VCC -> 3.3V` (Phase 1 purring when `MOBILITY_ENABLED=0`) |
+| `LM393` IR Cliff (up to 4x) | `34 / 35 / 36 / 39` | `VCC -> 3.3V`; set `CLIFF_SENSORS_ENABLED=1` (`CLIFF_DIGITAL_ACTIVE_HIGH=1`) |
 
-### 3. Inter-ESP32 UART1 Link (Node A ↔ Node B)
+### 3. Node B Audio (`Lonely Binary ESP32-S3 N16R8`)
+- **`INMP441` Mic (I2S0):** `SCK=39`, `WS=40`, `SD=41`, `L/R -> GND`, `VDD -> 3.3V`
+- **`NS4168` Amp + 3W Speaker (I2S1):** `BCLK=1`, `LRC=2`, `DIN=42`, `CTRL -> 3.3V`, `VCC -> 5V` (or `3.3V` for quieter bench tests)
+
+### 4. Inter-ESP32 UART1 Link (Node A ↔ Node B)
 - `Node A GPIO 16 (RX)` ← `Node B GPIO 47 (TX)`
 - `Node A GPIO 17 (TX)` → `Node B GPIO 21 (RX)`
 - `Node A GND` ↔ `Node B GND`
 
-### 4. USB Serial Bench Test Commands (`115200` baud)
+### 5. USB Serial Bench Test Commands (`115200` baud)
 Open Node A's Serial Monitor and type: `happy`, `curious`, `startled`, `angry`, `sleepy`, `neutral`, `chirp`, `purr`, `tk57` (prints live `TK57` ADC value), or raw NDJSON like `{"t":"cmd","seq":1,"op":"emote","val":"happy","ms":3000}`.
 
-## Power Rail (Option A — All-3.3V / 1S LiPo, Zero 5V Boost)
-- **Phase 1 (Bench / Face & Connectivity):** Power over USB-C and run display + sensors on the **3.3V** rail.
-- **Phase 2 (Mobility & Navigation):** Use a single **1S LiPo (3.7V nominal)** with a **3.3V buck-boost** for logic/sensors (`Node A`, `Node B`, `INMP441`, `MAX98357A`, `GC9A01`) and feed raw **1S (3.0V–4.2V)** to `TB6612FNG` `VM` (3V N20 motors) and 1S micro servos—with a common star ground.
+## Power Rail (1S 3000mAh LiPo + Teyleten 5V 2A UPS + ProCircFix 3.3V Buck)
+- **Charger / Boost:** Leave Teyleten `5V 2A` USB-C board at default **`4.2V`** (do **not** bridge `4.35V`) with a **1000 µF** capacitor across `5V`/`GND`.
+- **5V Rail:** Feeds `Node A VIN/5V`, `Node B 5V`, `NS4168 VCC`, `8x WS2812B VCC`, and `ProCircFix 3.3V Buck IN` (plus optional 2nd Teyleten 5V 2A board dedicated to `TB6612FNG VM` + TT motors in Phase 2).
+- **3.3V Rail (`ProCircFix 1.8A Buck`):** Feeds external 3.3V sensors (`GC9A01`, `INMP441`, `MPU-6050`, `LM393`s, `TK43`), sharing common `GND`.
 
 ## Customizing Hardware After Unboxing
 - Display resolution/orientation & IMU options live in `firmware/node_a_body/src/config.h` (and `firmware/node_a_body/platformio.ini` build flags).

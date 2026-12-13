@@ -162,6 +162,13 @@ void eyes_set_mood(EyeMood mood, uint32_t duration_ms) {
     portEXIT_CRITICAL(&mood_mux);
 }
 
+EyeMood eyes_get_mood() {
+    portENTER_CRITICAL(&mood_mux);
+    EyeMood m = target_mood;
+    portEXIT_CRITICAL(&mood_mux);
+    return m;
+}
+
 void eyes_set_brightness(uint8_t pct) {
     if (PIN_TFT_BLK < 0) return;
     if (pct > 100) pct = 100;

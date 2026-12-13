@@ -4,5 +4,6 @@
 
 void eyes_init();
 void eyes_set_mood(EyeMood mood, uint32_t duration_ms = 0);
+EyeMood eyes_get_mood();
 void eyes_set_brightness(uint8_t pct);
 void eyes_update();

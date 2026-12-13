@@ -55,6 +55,9 @@ constexpr int PIN_UART1_RX = 7;
 constexpr int PIN_BUZZER    = 4; // TK37 passive buzzer
 constexpr int PIN_VIBRATION = 5; // TK30 vibration motor
 
+// 8x WS2812B RGB LED Emotion Backpack (active when SERVOS_ENABLED == 0)
+constexpr int PIN_MOOD_LEDS = 38;
+
 static_assert(is_allowed_gpio(PIN_TFT_BLK), "Forbidden GPIO: PIN_TFT_BLK");
 
 #else // AITRIP ESP-WROOM-32 (30-pin Classic ESP32)
@@ -112,6 +115,9 @@ constexpr int PIN_UART1_TX = 17; // -> Node B RX (GPIO 21)
 constexpr int PIN_BUZZER    = 25; // TK37 passive buzzer
 constexpr int PIN_VIBRATION = 26; // TK30 vibration motor
 
+// 8x WS2812B RGB LED Emotion Backpack (active when SERVOS_ENABLED == 0)
+constexpr int PIN_MOOD_LEDS = 19;
+
 #endif
 
 // Compile-time safety verification against forbidden GPIOs
@@ -140,3 +146,4 @@ static_assert(is_allowed_gpio(PIN_UART1_TX), "Forbidden GPIO: PIN_UART1_TX");
 static_assert(is_allowed_gpio(PIN_UART1_RX), "Forbidden GPIO: PIN_UART1_RX");
 static_assert(is_allowed_gpio(PIN_BUZZER), "Forbidden GPIO: PIN_BUZZER");
 static_assert(is_allowed_gpio(PIN_VIBRATION), "Forbidden GPIO: PIN_VIBRATION");
+static_assert(is_allowed_gpio(PIN_MOOD_LEDS), "Forbidden GPIO: PIN_MOOD_LEDS");

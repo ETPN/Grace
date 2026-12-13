@@ -36,7 +36,7 @@ bool audio_i2s_init() {
         return false;
     }
 
-    // I2S1: MAX98357A Amp (24 kHz, 16-bit mono PCM)
+    // I2S1: NULLLAB NS4168 / MAX98357A Amp (24 kHz, 16-bit mono PCM)
     i2s_config_t amp_cfg = {};
     amp_cfg.mode = static_cast<i2s_mode_t>(I2S_MODE_MASTER | I2S_MODE_TX);
     amp_cfg.sample_rate = AMP_SAMPLE_RATE;

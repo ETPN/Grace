@@ -2,6 +2,7 @@
 #include "config.h"
 #include "robot_state.h"
 #include "eyes_lvgl.h"
+#include "mood_leds.h"
 #include "motion_safety.h"
 #include "uart_link.h"
 
@@ -13,6 +14,7 @@ void task_eyes(void* param) {
     (void)param;
     for (;;) {
         eyes_update();
+        mood_leds_update(eyes_get_mood());
         vTaskDelay(pdMS_TO_TICKS(16)); // ~60 FPS
     }
 }
@@ -88,6 +90,7 @@ void setup() {
 
     robot_state_init();
     eyes_init();
+    mood_leds_init();
     motion_safety_init();
     uart_link_init();
 

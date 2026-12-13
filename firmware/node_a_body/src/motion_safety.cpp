@@ -42,11 +42,12 @@ uint32_t touch_start_ms = 0;
 
 void IRAM_ATTR on_cliff_isr() {
 #if CLIFF_SENSORS_ENABLED && (CLIFF_SENSOR_MODE == CLIFF_MODE_DIGITAL)
+    const int trig = CLIFF_DIGITAL_ACTIVE_HIGH ? HIGH : LOW;
     uint8_t m = 0;
-    if (digitalRead(PIN_CLIFF_FL) == LOW) m |= 0x01;
-    if (digitalRead(PIN_CLIFF_FR) == LOW) m |= 0x02;
-    if (digitalRead(PIN_CLIFF_RL) == LOW) m |= 0x04;
-    if (digitalRead(PIN_CLIFF_RR) == LOW) m |= 0x08;
+    if (digitalRead(PIN_CLIFF_FL) == trig) m |= 0x01;
+    if (digitalRead(PIN_CLIFF_FR) == trig) m |= 0x02;
+    if (digitalRead(PIN_CLIFF_RL) == trig) m |= 0x04;
+    if (digitalRead(PIN_CLIFF_RR) == trig) m |= 0x08;
     cliff_isr_latch |= m;
 #endif
 }
@@ -61,11 +62,12 @@ uint8_t read_cliff_mask_now() {
     return (raw < TK57_ANALOG_THRESHOLD) ? 0x01 : 0x00;
         #endif
     #else
+    const int trig = CLIFF_DIGITAL_ACTIVE_HIGH ? HIGH : LOW;
     uint8_t m = 0;
-    if (digitalRead(PIN_CLIFF_FL) == LOW) m |= 0x01;
-    if (digitalRead(PIN_CLIFF_FR) == LOW) m |= 0x02;
-    if (digitalRead(PIN_CLIFF_RL) == LOW) m |= 0x04;
-    if (digitalRead(PIN_CLIFF_RR) == LOW) m |= 0x08;
+    if (digitalRead(PIN_CLIFF_FL) == trig) m |= 0x01;
+    if (digitalRead(PIN_CLIFF_FR) == trig) m |= 0x02;
+    if (digitalRead(PIN_CLIFF_RL) == trig) m |= 0x04;
+    if (digitalRead(PIN_CLIFF_RR) == trig) m |= 0x08;
     return m;
     #endif
 #else
@@ -99,7 +101,7 @@ void apply_motor_channel(int pin_in1, int pin_in2, uint8_t pwm_ch, int speed) {
 }
 
 void write_servo_deg(uint8_t ch, int deg, int min_deg, int max_deg) {
-#if MOBILITY_ENABLED
+#if MOBILITY_ENABLED && SERVOS_ENABLED
     if (deg < min_deg) deg = min_deg;
     if (deg > max_deg) deg = max_deg;
     int norm_deg = map(deg, min_deg, max_deg, 0, 180);
@@ -179,12 +181,14 @@ void motion_safety_init() {
     ledcAttachPin(PIN_MOTOR_PWMB, CH_PWMB);
     motion_stop();
 
+    #if SERVOS_ENABLED
     ledcSetup(CH_SERVO_HEAD, SERVO_PWM_HZ, SERVO_PWM_BITS);
     ledcAttachPin(PIN_SERVO_HEAD, CH_SERVO_HEAD);
     ledcSetup(CH_SERVO_LIFT, SERVO_PWM_HZ, SERVO_PWM_BITS);
     ledcAttachPin(PIN_SERVO_LIFT, CH_SERVO_LIFT);
     motion_set_head(0);
     motion_set_lift(0);
+    #endif
 #else
     #if TINKERBLOCK_BUZZER_ENABLED
     ledcSetup(CH_BUZZER, 2000, 8);
@@ -214,10 +218,11 @@ void motion_safety_init() {
     pinMode(PIN_CLIFF_RL, INPUT);
     pinMode(PIN_CLIFF_RR, INPUT);
         #endif
-    attachInterrupt(digitalPinToInterrupt(PIN_CLIFF_FL), on_cliff_isr, FALLING);
-    attachInterrupt(digitalPinToInterrupt(PIN_CLIFF_FR), on_cliff_isr, FALLING);
-    attachInterrupt(digitalPinToInterrupt(PIN_CLIFF_RL), on_cliff_isr, FALLING);
-    attachInterrupt(digitalPinToInterrupt(PIN_CLIFF_RR), on_cliff_isr, FALLING);
+    const int isr_edge = CLIFF_DIGITAL_ACTIVE_HIGH ? RISING : FALLING;
+    attachInterrupt(digitalPinToInterrupt(PIN_CLIFF_FL), on_cliff_isr, isr_edge);
+    attachInterrupt(digitalPinToInterrupt(PIN_CLIFF_FR), on_cliff_isr, isr_edge);
+    attachInterrupt(digitalPinToInterrupt(PIN_CLIFF_RL), on_cliff_isr, isr_edge);
+    attachInterrupt(digitalPinToInterrupt(PIN_CLIFF_RR), on_cliff_isr, isr_edge);
     #endif
 #endif
 

@@ -33,7 +33,7 @@ constexpr int PIN_MIC_SCK = 39;
 constexpr int PIN_MIC_WS  = 40;
 constexpr int PIN_MIC_SD  = 41;
 
-// Amp (MAX98357A, I2S1: 24 kHz, 16-bit mono)
+// Amp (NULLLAB NS4168 / MAX98357A, I2S1: 24 kHz, 16-bit mono; tie NS4168 CTRL to 3.3V)
 constexpr int PIN_AMP_BCLK = 1;
 constexpr int PIN_AMP_LRC  = 2;
 constexpr int PIN_AMP_DIN  = 42;
