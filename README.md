@@ -1,6 +1,6 @@
-# WannaBeVector
+# Grace
 
-Dual ESP32-S3 N16R8 Vector-style desktop robot with LVGL procedural eyes, hardware cliff/pickup reflexes, OV2640 vision, I2S audio, and a pluggable multi-provider AI WebSocket relay.
+Dual-ESP32 desktop robot (named in honor of U.S. Navy Rear Admiral Grace Hopper) with LVGL procedural eyes, hardware cliff/pickup reflexes, OV2640 vision, I2S audio, and a pluggable multi-provider AI WebSocket relay.
 
 ## Hardware BOM (Exact Parts Used)
 
@@ -27,7 +27,7 @@ Dual ESP32-S3 N16R8 Vector-style desktop robot with LVGL procedural eyes, hardwa
   - 4x active-LOW IR cliff sensors, `VL53L0X` ToF, `MPU6050` IMU, capacitive touch, battery ADC
   - Dedicated `task_safety` FreeRTOS reflex task + offline desk-pet behavior tree
 - **`firmware/node_b_comms/` (Node B — Comms, Audio, Vision & Setup Portal, Wi-Fi ON):**
-  - **First-Boot Captive Wi-Fi Portal (`WannaBeVector-Setup` @ `192.168.4.1`) & `http://wannabevector.local`:** Scans 2.4 GHz Wi-Fi networks, saves credentials & settings to NVS flash, provides an offline/online **Eyes & Color Studio**, and switches between **Standalone Direct-Cloud** (no PC required) and **Optional LAN Relay**.
+  - **First-Boot Captive Wi-Fi Portal (`Grace-Setup` @ `192.168.4.1`) & `http://grace.local`:** Scans 2.4 GHz Wi-Fi networks, saves credentials & settings to NVS flash, provides an offline/online **Eyes & Color Studio**, and switches between **Standalone Direct-Cloud** (no PC required) and **Optional LAN Relay**.
   - `INMP441` I2S0 mic (16 kHz mono -> WS `0x01`)
   - `NS4168` / `MAX98357A` I2S1 amp (24 kHz mono <- WS `0x01`)
   - `OV2640` DVP camera (320x240 JPEG @ 1 FPS -> WS `0x02`)
@@ -120,7 +120,7 @@ Open Node A's Serial Monitor and type: `happy`, `curious`, `startled`, `angry`, 
 ## Setup, Build & Test
 
 ### 1. First-Boot Setup (No Code Edits Required!)
-- **Option 1 — Captive Wi-Fi Portal (Recommended):** Flash Node B, connect your phone/PC to the **`WannaBeVector-Setup`** Wi-Fi hotspot (`http://192.168.4.1`), click **Scan Wi-Fi** to pick your 2.4 GHz network, choose **Standalone Direct-Cloud** (no PC needed) or **Optional LAN Relay**, pick your eye color, and click **Save & Reboot**. Once on Wi-Fi, visit `http://wannabevector.local/`.
+- **Option 1 — Captive Wi-Fi Portal (Recommended):** Flash Node B, connect your phone/PC to the **`Grace-Setup`** Wi-Fi hotspot (`http://192.168.4.1`), walk through the guided setup (Eye Color -> 2.4 GHz Wi-Fi -> AI Mode -> Music), and click **Finish & Connect**. Once on Wi-Fi, visit `http://grace.local/`.
 - **Option 2 — Relay Web Dashboard:** Start `.\.venv\Scripts\python.exe relay\server.py` and open `http://localhost:8080` (or `http://<PC-IP>:8080`) in your browser to configure AI providers/keys, eye colors/moods, and music.
 - *(Manual fallback: copy `relay/.env.example` -> `relay/.env` and `firmware/node_b_comms/src/secrets.h.example` -> `firmware/node_b_comms/src/secrets.h`; both are gitignored.)*
 

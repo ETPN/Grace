@@ -5,19 +5,20 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import urllib.parse
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from server import RelayServer
 
-logger = logging.getLogger("wannabevector.web")
+logger = logging.getLogger("grace.web")
 
 DASHBOARD_HTML = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>WannaBeVector Relay Dashboard</title>
+  <title>Grace Companion</title>
   <style>
     :root {
       color-scheme: dark;
@@ -37,149 +38,389 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       background: var(--bg);
       color: var(--fg);
       padding: 16px;
+      font-size: 14px;
+      line-height: 1.45;
     }
-    .wrap { max-width: 980px; margin: 0 auto; display: grid; gap: 16px; }
+    .wrap { max-width: 600px; margin: 0 auto; display: grid; gap: 14px; }
     header {
-      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
-      padding: 14px 18px; background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 14px 16px; background: var(--card); border: 1px solid var(--border); border-radius: 14px;
     }
     .title { font-size: 18px; font-weight: 700; display: flex; align-items: center; gap: 10px; }
     .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--warn); display: inline-block; }
     .dot.ok { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
-    .badges { display: flex; flex-wrap: wrap; gap: 8px; font-size: 12px; }
+    .badges { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 12px; }
     .badge {
       padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border);
       background: rgba(255,255,255,0.03); color: var(--muted);
     }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
     .card {
-      background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+      background: var(--card); border: 1px solid var(--border); border-radius: 14px;
       padding: 16px; display: flex; flex-direction: column; gap: 12px;
     }
-    h2 { margin: 0; font-size: 14px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+    h1, h2 { margin: 0; }
+    h2 { font-size: 17px; font-weight: 700; color: var(--fg); }
+    .sub { font-size: 12px; color: var(--muted); margin: 0; }
     .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .between { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; }
+    .cards2 { display: grid; gap: 8px; }
+    .choice {
+      text-align: left; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--border);
+      background: #0d131a; color: var(--fg); cursor: pointer; display: flex; flex-direction: column; gap: 3px;
+    }
+    .choice:hover { border-color: var(--accent); }
+    .choice.sel { border-color: var(--accent); background: rgba(0,229,255,0.12); }
+    .choice strong { font-size: 14px; }
+    .choice span { font-size: 12px; color: var(--muted); }
     button {
       cursor: pointer; border: 1px solid var(--border); background: #1a2430; color: var(--fg);
-      padding: 7px 12px; border-radius: 8px; font-size: 13px; font-weight: 500;
+      padding: 8px 14px; border-radius: 10px; font-size: 13px; font-weight: 500;
     }
     button:hover { border-color: var(--accent); }
     button.primary { background: var(--accent); color: #041016; border-color: transparent; font-weight: 700; }
     button.active { border-color: var(--accent); background: rgba(0,229,255,0.16); color: var(--accent); }
-    .swatch { width: 26px; height: 26px; border-radius: 50%; padding: 0; border: 2px solid var(--border); }
-    label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); width: 100%; }
+    .swatch { width: 34px; height: 34px; border-radius: 50%; padding: 0; border: 2px solid var(--border); }
+    label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--muted); width: 100%; }
     input, select {
       background: #0d131a; color: var(--fg); border: 1px solid var(--border);
-      border-radius: 8px; padding: 8px 10px; font-size: 13px; width: 100%;
+      border-radius: 10px; padding: 9px 12px; font-size: 13px; width: 100%;
     }
-    input[type="color"] { padding: 2px; height: 34px; width: 48px; cursor: pointer; }
+    input[type="color"] { padding: 2px; height: 36px; width: 52px; cursor: pointer; }
+    .cpill {
+      display: inline-flex; flex-direction: row; align-items: center; gap: 7px; cursor: pointer;
+      border: 1px solid var(--border); background: #1a2430; color: var(--fg);
+      padding: 6px 12px; border-radius: 999px; font-size: 12px; width: auto; position: relative;
+    }
+    .cpill:hover { border-color: var(--accent); }
+    .cdot { width: 14px; height: 14px; border-radius: 50%; border: 1px solid rgba(255,255,255,0.35); display: inline-block; }
+    .cpill input[type="color"] { position: absolute; opacity: 0; width: 0; height: 0; padding: 0; border: 0; }
+    .batw { display: inline-flex; align-items: center; gap: 6px; }
+    .bat { width: 24px; height: 12px; border: 1.5px solid var(--muted); border-radius: 3px; padding: 1.5px; position: relative; display: inline-flex; align-items: center; }
+    .bat::after { content: ""; position: absolute; right: -4px; top: 2px; width: 2.5px; height: 5px; background: var(--muted); border-radius: 0 1px 1px 0; }
+    .bf { height: 100%; border-radius: 1px; background: var(--ok); transition: width 0.3s; }
     input[type="range"] { padding: 0; }
+    .steps { display: flex; align-items: center; gap: 8px; }
+    .step-pill {
+      padding: 4px 10px; border-radius: 999px; font-size: 12px; border: 1px solid var(--border); color: var(--muted);
+    }
+    .step-pill.cur { border-color: var(--accent); color: var(--accent); background: rgba(0,229,255,0.1); }
+    .step-pill.done { border-color: var(--ok); color: var(--ok); }
+    .recap {
+      background: #0d131a; border: 1px solid var(--border); border-radius: 12px; padding: 14px;
+      display: grid; gap: 8px; font-size: 13px;
+    }
+    .recap-row { display: flex; justify-content: space-between; gap: 10px; }
+    .recap-row span:first-child { color: var(--muted); }
     .log {
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
-      background: #0b1016; border: 1px solid var(--border); border-radius: 8px;
-      padding: 10px; max-height: 150px; overflow-y: auto; color: var(--muted);
+      background: #0b1016; border: 1px solid var(--border); border-radius: 10px;
+      padding: 10px; max-height: 140px; overflow-y: auto; color: var(--muted);
     }
+    details { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: #0d131a; }
+    summary { cursor: pointer; font-size: 12px; color: var(--muted); font-weight: 600; }
     .msg { font-size: 12px; color: var(--accent); min-height: 16px; }
+    .hidden { display: none !important; }
   </style>
 </head>
 <body>
   <div class="wrap">
     <header>
-      <div class="title"><span id="conn-dot" class="dot"></span> WannaBeVector Relay</div>
+      <div class="title"><span id="conn-dot" class="dot"></span> Grace</div>
       <div class="badges">
-        <span class="badge" id="b-conn">Disconnected</span>
-        <span class="badge" id="b-prov">Provider: —</span>
-        <span class="badge" id="b-vbat">VBAT: —</span>
-        <span class="badge" id="b-mode">Mode: —</span>
+        <span class="badge" id="b-conn">Waiting for robot</span>
+        <span class="badge batw" id="b-vbat"><span class="bat"><span id="bf" class="bf" style="width:0%"></span></span><span id="bat-txt">—</span></span>
+        <button id="view-toggle" onclick="toggleView()">Setup Wizard</button>
       </div>
     </header>
 
-    <div class="grid">
-      <section class="card">
-        <h2>Face &amp; Eye Color Studio</h2>
-        <div class="row" id="mood-btns"></div>
+    <!-- GUIDED STEP-BY-STEP SETUP WIZARD -->
+    <section id="wizard-view" class="card hidden">
+      <div class="between">
+        <span id="wiz-counter" class="badge">Step 1 of 4</span>
+        <span id="wiz-title" class="sub">Pick Your Look</span>
+      </div>
+
+      <!-- Step 1: Eyes -->
+      <div id="wstep-1" class="card" style="padding:0;border:none;background:transparent">
+        <h2>1. Pick Your Robot's Look</h2>
+        <p class="sub">Tap a color or mood to see Grace react live on its screen.</p>
         <div class="row">
-          <span style="font-size:12px;color:var(--muted)">Eye Color:</span>
           <button class="swatch" style="background:#00E5FF" onclick="setColor('#00E5FF')" title="Cyan"></button>
-          <button class="swatch" style="background:#00FF66" onclick="setColor('#00FF66')" title="Vector Green"></button>
+          <button class="swatch" style="background:#00FF66" onclick="setColor('#00FF66')" title="Emerald Green"></button>
           <button class="swatch" style="background:#FFB300" onclick="setColor('#FFB300')" title="Amber"></button>
           <button class="swatch" style="background:#C060FF" onclick="setColor('#C060FF')" title="Purple"></button>
-          <input id="color-pick" type="color" value="#00E5FF" onchange="setColor(this.value)" />
-          <button onclick="sendCmd({op:'stop'})">Stop Treads</button>
+          <label class="cpill"><span class="cdot" id="cdot-w" style="background:#00E5FF"></span><span>Custom Color</span><input id="wiz-color" type="color" value="#00E5FF" onchange="setColor(this.value)" /></label>
         </div>
+        <div class="row" id="wiz-mood-btns"></div>
+      </div>
+
+      <!-- Step 2: AI Assistant -->
+      <div id="wstep-2" class="card hidden" style="padding:0;border:none;background:transparent">
+        <h2>2. Choose Your AI Assistant</h2>
+        <p class="sub">Pick who Grace talks with. You can change this anytime.</p>
+        <div class="cards2" id="ai-cards">
+          <button class="choice sel" data-prov="gemini_live" onclick="pickAiCard('gemini_live')">
+            <strong>Google Gemini (Recommended)</strong>
+            <span>Natural voice + camera vision</span>
+          </button>
+          <button class="choice" data-prov="openai_realtime" onclick="pickAiCard('openai_realtime')">
+            <strong>OpenAI (ChatGPT Voice)</strong>
+            <span>Fast conversational voice</span>
+          </button>
+          <button class="choice" data-prov="anthropic" onclick="pickAiCard('anthropic')">
+            <strong>Anthropic Claude</strong>
+            <span>Thoughtful chat &amp; personality</span>
+          </button>
+          <button class="choice" data-prov="offline" onclick="pickAiCard('offline')">
+            <strong>Offline Pet Mode</strong>
+            <span>No account needed (local reactions)</span>
+          </button>
+        </div>
+        <div id="wiz-key-wrap">
+          <label>Paste API Key <span id="key-badge" style="color:var(--ok)"></span>
+            <input id="cfg-key" type="password" placeholder="Paste your API key (saved safely in relay/.env)" autocomplete="off" />
+          </label>
+          <p class="sub" id="ai-hint">Get a free Gemini key in Google AI Studio (aistudio.google.com).</p>
+        </div>
+        <details>
+          <summary>Advanced options (Custom AI / Local Ollama / Model)</summary>
+          <div style="display:grid;gap:10px;margin-top:10px">
+            <label>Provider Mode
+              <select id="cfg-provider" onchange="onProvSelectChange()">
+                <option value="gemini_live">Gemini Live (Native Audio + Vision)</option>
+                <option value="openai_realtime">OpenAI Realtime (Native Audio)</option>
+                <option value="openai_compat">OpenAI-Compatible (OpenRouter / Groq / Ollama)</option>
+                <option value="anthropic">Anthropic Claude</option>
+                <option value="offline">Offline (Local Fallback Only)</option>
+              </select>
+            </label>
+            <label>Custom Base URL (only for Ollama / OpenRouter / Groq)
+              <input id="cfg-url" type="text" placeholder="http://localhost:11434/v1" />
+            </label>
+            <label>Model Override (optional)
+              <input id="cfg-model" type="text" placeholder="Leave blank for recommended default" />
+            </label>
+          </div>
+        </details>
+      </div>
+
+      <!-- Step 3: Music Account -->
+      <div id="wstep-3" class="card hidden" style="padding:0;border:none;background:transparent">
+        <h2>3. Connect Your Music</h2>
+        <p class="sub">Sign in happens through your browser — never enter your Google or Spotify password here.</p>
+        <div class="cards2" id="mus-cards">
+          <button class="choice sel" data-svc="ytmusic" onclick="pickMusicCard('ytmusic')">
+            <strong>YouTube Premium / YT Music</strong>
+            <span>Source: music.youtube.com &middot; Ad-free with Premium (free tier may include ads on PC)</span>
+          </button>
+          <button class="choice" data-svc="spotify" onclick="pickMusicCard('spotify')">
+            <strong>Spotify</strong>
+            <span>Source: open.spotify.com &middot; Ad-free with Premium; ads &amp; shuffle limits on Free</span>
+          </button>
+          <button class="choice" data-svc="pandora" onclick="pickMusicCard('pandora')">
+            <strong>Pandora</strong>
+            <span>Source: pandora.com (PC browser) &middot; Ads occur on Pandora Free; Plus/Premium removes ads</span>
+          </button>
+          <button class="choice" data-svc="auto" onclick="pickMusicCard('auto')">
+            <strong>Free Radio / Skip</strong>
+            <span>Source: somafm.com (100% ad-free radio) or free YouTube search (ads may occur on PC)</span>
+          </button>
+          <button class="choice" data-svc="bluetooth" onclick="pickMusicCard('bluetooth')">
+            <strong>Bluetooth from Phone (Phone &rarr; Grace)</strong>
+            <span>Stream from your phone via Grace-Audio &middot; Ads depend on your phone's music plan</span>
+          </button>
+        </div>
+
+        <div id="yt-auth-box" class="recap">
+          <div class="between">
+            <div style="font-weight:600">YouTube Music Account</div>
+            <span id="yt-auth-badge" class="badge">Not signed in</span>
+          </div>
+          <div id="yt-signed-out" class="row">
+            <button class="primary" onclick="startYtLogin()">Sign in with YouTube Music</button>
+            <span class="sub">TV-style sign-in at google.com/device (no password typed here)</span>
+          </div>
+          <div id="yt-pending" class="hidden" style="display:grid;gap:8px">
+            <div class="between">
+              <span class="sub">Enter this code at <a id="yt-dev-link" href="https://www.google.com/device" target="_blank" style="color:var(--accent)">google.com/device</a>:</span>
+              <strong id="yt-code" style="font-size:16px;letter-spacing:2px;color:var(--accent)">—</strong>
+            </div>
+            <span class="sub" id="yt-poll-msg">Waiting for approval on your phone or browser...</span>
+          </div>
+          <div id="yt-signed-in" class="hidden between">
+            <span style="color:var(--ok);font-weight:600">Signed in &middot; YouTube Music</span>
+            <button onclick="disconnectMusicAuth('ytmusic')">Sign Out</button>
+          </div>
+          <details>
+            <summary>First-time Google App Key (only if not in .env)</summary>
+            <div style="display:grid;gap:8px;margin-top:8px">
+              <input id="yt-cid" placeholder="YTMUSIC_CLIENT_ID" />
+              <input id="yt-csec" type="password" placeholder="YTMUSIC_CLIENT_SECRET" />
+            </div>
+          </details>
+          <details>
+            <summary>Or use PC browser sign-in (Chrome / Edge / Firefox / Brave)</summary>
+            <div class="row" id="browser-btns" style="margin-top:8px">
+              <button onclick="pickBrowser('chrome')" data-br="chrome">Chrome</button>
+              <button onclick="pickBrowser('edge')" data-br="edge">Edge</button>
+              <button onclick="pickBrowser('firefox')" data-br="firefox">Firefox</button>
+              <button onclick="pickBrowser('brave')" data-br="brave">Brave</button>
+              <button onclick="pickBrowser('')" data-br="">None (Free YT)</button>
+            </div>
+          </details>
+          <div class="row" style="margin-top:4px">
+            <span class="sub">Play music on:</span>
+            <button id="w-out-robot" onclick="pickWizOutput('robot')">Grace's Speaker</button>
+            <button id="w-out-pc" onclick="pickWizOutput('pc')">PC Speakers</button>
+          </div>
+        </div>
+        <div id="sp-auth-box" class="recap hidden">
+          <div class="between">
+            <div style="font-weight:600">Spotify Account</div>
+            <span id="sp-auth-badge" class="badge">Not signed in</span>
+          </div>
+          <div id="sp-signed-out" class="row">
+            <button class="primary" onclick="startSpLogin()">Sign in with Spotify</button>
+            <span class="sub">Opens official Spotify OAuth page &middot; Plays on PC speakers</span>
+          </div>
+          <div id="sp-signed-in" class="hidden between">
+            <span style="color:var(--ok);font-weight:600">Signed in &middot; Spotify</span>
+            <button onclick="disconnectMusicAuth('spotify')">Sign Out</button>
+          </div>
+          <details>
+            <summary>First-time Spotify App Key (only if not in .env)</summary>
+            <div style="display:grid;gap:8px;margin-top:8px">
+              <input id="sp-cid" placeholder="SPOTIFY_CLIENT_ID" />
+              <input id="sp-csec" type="password" placeholder="SPOTIFY_CLIENT_SECRET" />
+            </div>
+          </details>
+        </div>
+        <div id="pc-music-note" class="recap hidden">
+          <div style="font-weight:600">Pandora via PC browser</div>
+          <p class="sub">Source: pandora.com. Opens in your signed-in PC browser and uses Play/Pause/Skip media keys. Ads occur on free Pandora accounts.</p>
+        </div>
+        <div id="bt-music-note" class="recap hidden">
+          <div style="font-weight:600">Stream straight from your phone</div>
+          <p class="sub">Pair your phone with <strong>Grace-Audio</strong> in Bluetooth settings to play YouTube Premium, Spotify, or Apple Music directly to Grace — no PC needed.</p>
+        </div>
+        <div class="msg" id="auth-msg"></div>
+      </div>
+
+      <!-- Step 4: Finish -->
+      <div id="wstep-4" class="card hidden" style="padding:0;border:none;background:transparent">
+        <h2>4. All Set!</h2>
+        <p class="sub">Review your choices, then click Save &amp; Start.</p>
+        <div class="recap">
+          <div class="recap-row"><span>Eye Color</span><strong id="recap-color">#00E5FF</strong></div>
+          <div class="recap-row"><span>AI Assistant</span><strong id="recap-ai">Google Gemini</strong></div>
+          <div class="recap-row"><span>Music Service</span><strong id="recap-music">YouTube Premium</strong></div>
+          <div class="recap-row"><span>Default Speaker</span><strong id="recap-speaker">Grace's Speaker</strong></div>
+        </div>
+        <div class="msg" id="cfg-msg"></div>
+      </div>
+
+      <div class="between">
+        <button id="wiz-back" onclick="wizStep(-1)">Back</button>
+        <div class="row">
+          <button id="wiz-next" class="primary" onclick="wizStep(1)">Next</button>
+          <button id="wiz-finish" class="primary hidden" onclick="finishSetup()">Save &amp; Start Using Grace</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- EVERYDAY HOME VIEW -->
+    <div id="home-view" class="hidden" style="display:grid;gap:16px">
+      <section class="card">
+        <div class="between">
+          <h2>Mood &amp; Eyes</h2>
+          <div class="row">
+            <button class="swatch" style="background:#00E5FF" onclick="setColor('#00E5FF')" title="Cyan"></button>
+            <button class="swatch" style="background:#00FF66" onclick="setColor('#00FF66')" title="Emerald Green"></button>
+            <button class="swatch" style="background:#FFB300" onclick="setColor('#FFB300')" title="Amber"></button>
+            <button class="swatch" style="background:#C060FF" onclick="setColor('#C060FF')" title="Purple"></button>
+            <label class="cpill"><span class="cdot" id="cdot-h" style="background:#00E5FF"></span><span>Custom Color</span><input id="color-pick" type="color" value="#00E5FF" onchange="setColor(this.value)" /></label>
+          </div>
+        </div>
+        <div class="row" id="mood-btns"></div>
         <div class="msg" id="face-msg"></div>
       </section>
 
       <section class="card">
-        <h2>AI Provider &amp; API Setup</h2>
-        <label>Provider
-          <select id="cfg-provider">
-            <option value="gemini_live">Gemini Live (Native Audio + Vision)</option>
-            <option value="openai_realtime">OpenAI Realtime (Native Audio)</option>
-            <option value="openai_compat">OpenAI-Compatible (OpenAI / OpenRouter / Groq / Ollama)</option>
-            <option value="anthropic">Anthropic Claude</option>
-            <option value="offline">Offline (Local Fallback Only)</option>
-          </select>
-        </label>
-        <label>API Key <span id="key-badge" style="color:var(--ok)"></span>
-          <input id="cfg-key" type="password" placeholder="Leave blank to keep existing key" autocomplete="off" />
-        </label>
-        <label>Base URL (for OpenAI-Compatible / Ollama)
-          <input id="cfg-url" type="text" placeholder="https://api.openai.com/v1 or http://localhost:11434/v1" />
-        </label>
-        <label>Model
-          <input id="cfg-model" type="text" placeholder="e.g. gpt-4o-mini, qwen2.5:7b, claude-sonnet-4-20250514" />
-        </label>
-        <div class="row">
-          <button class="primary" onclick="saveConfig()">Save Config (.env)</button>
-          <span class="msg" id="cfg-msg"></span>
+        <div class="between">
+          <h2>Music</h2>
+          <span class="badge" id="mus-acct-badge">YouTube Music</span>
         </div>
-      </section>
-
-      <section class="card">
-        <h2>Switchable Music</h2>
         <div class="row">
-          <button id="out-robot" onclick="setMusicOutput('robot')">Robot Speaker</button>
-          <button id="out-pc" onclick="setMusicOutput('pc')">PC Speakers</button>
-          <span style="font-size:12px;color:var(--muted);margin-left:auto">Vol <span id="vol-val">70</span>%</span>
-        </div>
-        <input id="vol-slider" type="range" min="0" max="100" value="70" onchange="setMusicVol(this.value)" />
-        <div class="row">
-          <input id="mus-q" type="text" placeholder="Song, artist, or stream URL" style="flex:1;min-width:140px" />
-          <select id="mus-src" style="width:120px">
-            <option value="auto">Auto</option>
-            <option value="youtube">YouTube</option>
+          <input id="mus-q" type="text" placeholder="What would you like to hear?" style="flex:1;min-width:170px" />
+          <select id="mus-src" style="width:140px">
+            <option value="auto">Default</option>
             <option value="ytmusic">YT Music</option>
+            <option value="youtube">YouTube</option>
             <option value="spotify">Spotify</option>
             <option value="pandora">Pandora</option>
             <option value="radio">Radio URL</option>
           </select>
+          <button class="primary" onclick="playMusic()">Play</button>
         </div>
         <div class="row">
-          <button class="primary" onclick="playMusic()">Play</button>
-          <button onclick="musicAction('pause')">Pause</button>
           <button onclick="musicAction('previous')">Prev</button>
+          <button onclick="musicAction('pause')">Pause</button>
           <button onclick="musicAction('next')">Next</button>
           <button onclick="musicAction('stop')">Stop</button>
+          <span style="margin-left:auto" class="sub">Vol <span id="vol-val">70</span>%</span>
+        </div>
+        <input id="vol-slider" type="range" min="0" max="100" value="70" onchange="setMusicVol(this.value)" />
+        <div class="row">
+          <span class="sub">Speaker:</span>
+          <button id="out-robot" onclick="setMusicOutput('robot')">Grace Speaker</button>
+          <button id="out-pc" onclick="setMusicOutput('pc')">PC Speakers</button>
         </div>
         <div class="msg" id="mus-msg"></div>
       </section>
 
-      <section class="card">
-        <h2>Live Telemetry &amp; Events</h2>
-        <div class="log" id="evt-log">Waiting for Node B telemetry...</div>
-      </section>
+      <details>
+        <summary>Advanced &amp; Diagnostics</summary>
+        <div style="display:grid;gap:10px;margin-top:10px">
+          <div class="between">
+            <span class="sub" id="b-prov">AI: —</span>
+            <button onclick="sendCmd({op:'stop'})">Emergency Stop Treads</button>
+          </div>
+          <div class="log" id="evt-log">Waiting for Node B telemetry...</div>
+        </div>
+      </details>
     </div>
   </div>
 
   <script>
     const MOODS = ["neutral","happy","curious","listening","speaking","sleepy","startled","angry"];
-    const moodBox = document.getElementById("mood-btns");
-    MOODS.forEach(m => {
-      const b = document.createElement("button");
-      b.textContent = m;
-      b.id = "m-" + m;
-      b.onclick = () => sendCmd({op:"emote", val:m, ms:4000});
-      moodBox.appendChild(b);
+    const AI_HINTS = {
+      gemini_live: "Get a free Gemini key in Google AI Studio (aistudio.google.com).",
+      openai_realtime: "Create an API key in your OpenAI Platform dashboard.",
+      anthropic: "Create an API key in console.anthropic.com.",
+      openai_compat: "Enter your provider API key (or leave blank for local Ollama).",
+      offline: ""
+    };
+
+    let curStep = 1;
+    let inWizard = false;
+    let selColor = "#00E5FF";
+    let selMusicSvc = "ytmusic";
+    let selBrowser = "chrome";
+    let selOut = "robot";
+    let ytSignedIn = false;
+    let spSignedIn = false;
+
+    const moodBtns = [];
+    ["mood-btns", "wiz-mood-btns"].forEach(id => {
+      const box = document.getElementById(id);
+      MOODS.forEach(m => {
+        const b = document.createElement("button");
+        b.textContent = m;
+        b.style.textTransform = "capitalize";
+        b.onclick = () => sendCmd({op:"emote", val:m, ms:4000});
+        box.appendChild(b);
+        moodBtns.push({ btn: b, mood: m });
+      });
     });
 
     async function api(path, body) {
@@ -190,16 +431,135 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       return r.json();
     }
 
+    function showView(wizard) {
+      inWizard = wizard;
+      document.getElementById("wizard-view").classList.toggle("hidden", !wizard);
+      document.getElementById("home-view").classList.toggle("hidden", wizard);
+      document.getElementById("view-toggle").textContent = wizard ? "Exit to Home" : "Setup Wizard";
+      if (wizard) renderWizardStep();
+    }
+
+    function toggleView() {
+      showView(!inWizard);
+    }
+
+    function renderWizardStep() {
+      const titles = ["Pick Your Look", "Robot Brain", "Connect Music", "Ready!"];
+      for (let i = 1; i <= 4; i++) {
+        document.getElementById("wstep-" + i).classList.toggle("hidden", i !== curStep);
+      }
+      document.getElementById("wiz-counter").textContent = "Step " + curStep + " of 4";
+      document.getElementById("wiz-title").textContent = titles[curStep - 1];
+      document.getElementById("wiz-back").classList.toggle("hidden", curStep === 1);
+      document.getElementById("wiz-next").classList.toggle("hidden", curStep === 4);
+      document.getElementById("wiz-finish").classList.toggle("hidden", curStep !== 4);
+      if (curStep === 4) updateRecap();
+    }
+
+    function wizStep(delta) {
+      curStep = Math.max(1, Math.min(4, curStep + delta));
+      renderWizardStep();
+    }
+
+    function pickAiCard(prov) {
+      document.getElementById("cfg-provider").value = prov;
+      onProvSelectChange();
+    }
+
+    function onProvSelectChange() {
+      const prov = document.getElementById("cfg-provider").value;
+      document.querySelectorAll("#ai-cards .choice").forEach(c => {
+        c.classList.toggle("sel", c.dataset.prov === prov);
+      });
+      document.getElementById("wiz-key-wrap").classList.toggle("hidden", prov === "offline");
+      document.getElementById("ai-hint").textContent = AI_HINTS[prov] || "";
+    }
+
+    function pickMusicCard(svc) {
+      selMusicSvc = svc;
+      document.querySelectorAll("#mus-cards .choice").forEach(c => {
+        c.classList.toggle("sel", c.dataset.svc === svc);
+      });
+      const isYt = svc === "ytmusic" || svc === "youtube";
+      document.getElementById("yt-auth-box").classList.toggle("hidden", !isYt);
+      document.getElementById("sp-auth-box").classList.toggle("hidden", svc !== "spotify");
+      document.getElementById("pc-music-note").classList.toggle("hidden", svc !== "pandora");
+      document.getElementById("bt-music-note").classList.toggle("hidden", svc !== "bluetooth");
+      if (svc === "spotify" || svc === "pandora") pickWizOutput("pc");
+    }
+
+    function pickBrowser(br) {
+      selBrowser = br;
+      document.querySelectorAll("#browser-btns button").forEach(b => {
+        b.className = (b.dataset.br === br) ? "active" : "";
+      });
+    }
+
+    function pickWizOutput(out) {
+      selOut = out;
+      document.getElementById("w-out-robot").className = out === "robot" ? "active" : "";
+      document.getElementById("w-out-pc").className = out === "pc" ? "active" : "";
+    }
+
+    function updateRecap() {
+      const prov = document.getElementById("cfg-provider").value;
+      const provNames = {
+        gemini_live: "Google Gemini", openai_realtime: "OpenAI (ChatGPT)",
+        anthropic: "Anthropic Claude", openai_compat: "Custom / Ollama", offline: "Offline Pet Mode"
+      };
+      const svcNames = {
+        ytmusic: ytSignedIn
+          ? "YouTube Premium (Signed in)"
+          : (selBrowser ? `YouTube Premium (${selBrowser})` : "YouTube (Free — ads on PC)"),
+        youtube: "YouTube" + (selBrowser ? " (" + selBrowser + ")" : ""),
+        spotify: spSignedIn ? "Spotify (Signed in)" : "Spotify (PC)",
+        pandora: "Pandora (PC)",
+        auto: "Free Radio (SomaFM) / Skip",
+        bluetooth: "Bluetooth (Phone -> Grace)"
+      };
+      document.getElementById("recap-color").textContent = selColor;
+      document.getElementById("recap-ai").textContent = provNames[prov] || prov;
+      document.getElementById("recap-music").textContent = svcNames[selMusicSvc] || selMusicSvc;
+      document.getElementById("recap-speaker").textContent = selOut === "robot" ? "Grace's Speaker" : "PC Speakers";
+    }
+
+    async function finishSetup() {
+      const provider = document.getElementById("cfg-provider").value;
+      const key = document.getElementById("cfg-key").value.trim();
+      const base_url = document.getElementById("cfg-url").value.trim();
+      const model = document.getElementById("cfg-model").value.trim();
+      const payload = {
+        ai_provider: provider,
+        ai_base_url: base_url,
+        ai_model: model,
+        music_service: selMusicSvc,
+        music_cookies_browser: selBrowser,
+        music_default_output: selOut,
+        setup_complete: true
+      };
+      if (key) payload.api_key = key;
+      await api("/api/config", payload);
+      document.getElementById("cfg-key").value = "";
+      document.getElementById("cfg-msg").textContent = "Saved!";
+      await loadConfig();
+      await refreshStatus();
+      showView(false);
+    }
+
     async function sendCmd(payload) {
       const res = await api("/api/command", payload);
       document.getElementById("face-msg").textContent = res.delivered
-        ? "Sent to robot: " + JSON.stringify(res.cmd)
-        : "Queued locally (robot offline)";
+        ? "Sent to Grace!"
+        : "Saved locally (connect Grace to see it live)";
       refreshStatus();
     }
 
     function setColor(hex) {
+      selColor = hex;
       document.getElementById("color-pick").value = hex;
+      document.getElementById("wiz-color").value = hex;
+      document.getElementById("cdot-w").style.background = hex;
+      document.getElementById("cdot-h").style.background = hex;
       sendCmd({op:"color", hex});
     }
 
@@ -209,26 +569,89 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       document.getElementById("cfg-url").value = c.ai_base_url || "";
       document.getElementById("cfg-model").value = c.ai_model || "";
       const anyKey = c.gemini_key_set || c.openai_key_set || c.anthropic_key_set || c.ai_key_set;
-      document.getElementById("key-badge").textContent = anyKey ? "(configured)" : "(not set)";
+      document.getElementById("key-badge").textContent = anyKey ? "(saved)" : "(required for cloud AI)";
+      onProvSelectChange();
+
+      const svc = (c.music_service && (c.setup_complete || c.music_service !== "auto")) ? c.music_service : "ytmusic";
+      pickMusicCard(svc);
+      pickBrowser(c.music_cookies_browser || "chrome");
+      pickWizOutput(c.music_default_output || "robot");
+      document.getElementById("mus-src").value = c.music_service || "auto";
+      renderMusicAuth(c.music_auth || {});
+      return c;
     }
 
-    async function saveConfig() {
-      const provider = document.getElementById("cfg-provider").value;
-      const key = document.getElementById("cfg-key").value.trim();
-      const base_url = document.getElementById("cfg-url").value.trim();
-      const model = document.getElementById("cfg-model").value.trim();
-      const payload = { ai_provider: provider, ai_base_url: base_url, ai_model: model };
-      if (key) payload.api_key = key;
-      await api("/api/config", payload);
-      document.getElementById("cfg-key").value = "";
-      document.getElementById("cfg-msg").textContent = "Saved to relay/.env";
-      loadConfig();
+    let ytPollTimer = null;
+    function renderMusicAuth(a) {
+      if (!a) return;
+      const ytOk = !!a.ytmusic_connected;
+      ytSignedIn = ytOk;
+      document.getElementById("yt-auth-badge").textContent = ytOk ? "Signed in" : "Not signed in";
+      document.getElementById("yt-signed-out").classList.toggle("hidden", ytOk || !!a.ytmusic_pending_code);
+      document.getElementById("yt-pending").classList.toggle("hidden", ytOk || !a.ytmusic_pending_code);
+      document.getElementById("yt-signed-in").classList.toggle("hidden", !ytOk);
+      if (a.ytmusic_pending_code) {
+        document.getElementById("yt-code").textContent = a.ytmusic_pending_code;
+        document.getElementById("yt-dev-link").href = a.ytmusic_verification_url || "https://www.google.com/device";
+      }
+      const spOk = !!a.spotify_connected;
+      spSignedIn = spOk;
+      document.getElementById("sp-auth-badge").textContent = spOk ? "Signed in" : "Not signed in";
+      document.getElementById("sp-signed-out").classList.toggle("hidden", spOk);
+      document.getElementById("sp-signed-in").classList.toggle("hidden", !spOk);
+      if (curStep === 4) updateRecap();
+    }
+
+    async function startYtLogin() {
+      const body = {
+        client_id: document.getElementById("yt-cid").value.trim(),
+        client_secret: document.getElementById("yt-csec").value.trim()
+      };
+      const res = await api("/api/music/auth/ytmusic/start", body);
+      if (res.error) {
+        document.getElementById("auth-msg").textContent = res.error;
+        return;
+      }
+      document.getElementById("auth-msg").textContent = "";
+      renderMusicAuth({ ytmusic_connected: false, ytmusic_pending_code: res.user_code, ytmusic_verification_url: res.verification_url });
+      if (ytPollTimer) clearInterval(ytPollTimer);
+      ytPollTimer = setInterval(async () => {
+        const p = await api("/api/music/auth/ytmusic/poll", {});
+        if (p.status === "connected") {
+          clearInterval(ytPollTimer); ytPollTimer = null;
+          renderMusicAuth({ ytmusic_connected: true });
+          refreshStatus();
+        } else if (p.status === "error") {
+          clearInterval(ytPollTimer); ytPollTimer = null;
+          document.getElementById("auth-msg").textContent = p.error || "Sign-in cancelled";
+          renderMusicAuth({ ytmusic_connected: false });
+        }
+      }, Math.max(2000, (res.interval || 5) * 1000));
+    }
+
+    async function startSpLogin() {
+      const body = {
+        client_id: document.getElementById("sp-cid").value.trim(),
+        client_secret: document.getElementById("sp-csec").value.trim()
+      };
+      const res = await api("/api/music/auth/spotify/start", body);
+      if (res.error) {
+        document.getElementById("auth-msg").textContent = res.error;
+        return;
+      }
+      if (res.auth_url) window.open(res.auth_url, "_blank");
+    }
+
+    async function disconnectMusicAuth(svc) {
+      await api("/api/music/auth/" + svc + "/disconnect", {});
+      const st = await api("/api/music/auth/status");
+      renderMusicAuth(st);
       refreshStatus();
     }
 
     async function setMusicOutput(out) {
       const res = await api("/api/music", { action: "set_output", output: out });
-      document.getElementById("mus-msg").textContent = "Output -> " + (res.output || out);
+      document.getElementById("mus-msg").textContent = "Playing on " + (res.output === "pc" ? "PC Speakers" : "Grace Speaker");
       refreshStatus();
     }
 
@@ -241,29 +664,62 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       const query = document.getElementById("mus-q").value.trim();
       const source = document.getElementById("mus-src").value;
       const res = await api("/api/music", { action: "play", query, source });
-      document.getElementById("mus-msg").textContent = JSON.stringify(res);
+      document.getElementById("mus-msg").textContent = res.playing
+        ? "Playing: " + res.playing
+        : (res.url ? "Opened in browser!" : JSON.stringify(res));
     }
 
     async function musicAction(action) {
       const res = await api("/api/music", { action });
-      document.getElementById("mus-msg").textContent = JSON.stringify(res);
+      document.getElementById("mus-msg").textContent = "Music: " + (res.action || action);
+    }
+
+    function battPct(v) {
+      if (!v || v <= 0) return 0;
+      const c = v > 5 ? v / 2 : v;
+      const pts = [[3.3,0],[3.5,10],[3.7,35],[3.85,60],[4.0,82],[4.2,100]];
+      if (c <= 3.3) return 0;
+      if (c >= 4.2) return 100;
+      for (let i = 1; i < pts.length; i++) {
+        if (c <= pts[i][0]) {
+          const [v0, p0] = pts[i - 1], [v1, p1] = pts[i];
+          return Math.round(p0 + (c - v0) / (v1 - v0) * (p1 - p0));
+        }
+      }
+      return 100;
     }
 
     async function refreshStatus() {
       try {
         const s = await api("/api/status");
         document.getElementById("conn-dot").className = s.connected ? "dot ok" : "dot";
-        document.getElementById("b-conn").textContent = s.connected ? "Robot Online" : "Waiting for Node B";
+        document.getElementById("b-conn").textContent = s.connected ? "Grace Online" : "Waiting for Grace";
         document.getElementById("b-prov").textContent = "AI: " + s.provider;
         const st = s.last_stat || {};
-        document.getElementById("b-vbat").textContent = st.vbat !== undefined ? ("VBAT: " + st.vbat + "V") : "VBAT: —";
-        document.getElementById("b-mode").textContent = st.mode ? ("Mode: " + st.mode) : "Mode: —";
-        MOODS.forEach(m => {
-          const el = document.getElementById("m-" + m);
-          if (el) el.className = (s.current_mood === m) ? "active" : "";
+        if (st.vbat !== undefined) {
+          const v = Number(st.vbat);
+          const p = battPct(v);
+          const bf = document.getElementById("bf");
+          bf.style.width = p + "%";
+          bf.style.background = p >= 50 ? "var(--ok)" : p >= 20 ? "var(--warn)" : "#ef4444";
+          document.getElementById("bat-txt").textContent = `${p}% · ${v.toFixed(2)}V`;
+        } else {
+          document.getElementById("bat-txt").textContent = "—";
+        }
+        moodBtns.forEach(x => {
+          x.btn.className = (s.current_mood === x.mood) ? "active" : "";
         });
         document.getElementById("out-robot").className = s.music_output === "robot" ? "active" : "";
         document.getElementById("out-pc").className = s.music_output === "pc" ? "active" : "";
+        const svc = s.music_service || "auto";
+        const br = s.music_cookies_browser;
+        const ma = s.music_auth || {};
+        document.getElementById("mus-acct-badge").textContent =
+          svc === "bluetooth"
+            ? "Bluetooth (Phone -> Grace)"
+            : (svc === "ytmusic" || svc === "youtube")
+              ? (ma.ytmusic_connected ? "YouTube Premium · Signed in" : ("YouTube Premium" + (br ? " · " + br : "")))
+              : (svc === "spotify" && ma.spotify_connected ? "Spotify · Signed in" : svc.toUpperCase());
         if (s.recent_events && s.recent_events.length) {
           document.getElementById("evt-log").textContent =
             s.recent_events.slice().reverse().map(e => JSON.stringify(e)).join("\n");
@@ -271,9 +727,12 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       } catch (e) {}
     }
 
-    loadConfig();
-    refreshStatus();
-    setInterval(refreshStatus, 2000);
+    (async function init() {
+      const c = await loadConfig();
+      await refreshStatus();
+      showView(!c.setup_complete);
+      setInterval(refreshStatus, 2500);
+    })();
   </script>
 </body>
 </html>
@@ -285,6 +744,9 @@ def _http_response(status: int, reason: str, content_type: str, body: bytes) -> 
         f"HTTP/1.1 {status} {reason}\r\n"
         f"Content-Type: {content_type}\r\n"
         f"Content-Length: {len(body)}\r\n"
+        "Access-Control-Allow-Origin: *\r\n"
+        "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+        "Access-Control-Allow-Headers: Content-Type\r\n"
         "Cache-Control: no-store\r\n"
         "Connection: close\r\n"
         "\r\n"
@@ -315,7 +777,9 @@ async def _handle_http_client(
         if len(parts) < 2:
             return
         method = parts[0].upper()
-        path = parts[1].split("?", 1)[0]
+        raw_target = parts[1]
+        path, _, query_str = raw_target.partition("?")
+        query_params = urllib.parse.parse_qs(query_str)
 
         content_length = 0
         for line in lines[1:]:
@@ -328,13 +792,40 @@ async def _handle_http_client(
         if content_length > 0:
             body_bytes = await asyncio.wait_for(reader.readexactly(content_length), timeout=5.0)
 
-        if method == "GET" and path == "/":
+        if method == "OPTIONS":
+            writer.write(_http_response(204, "No Content", "text/plain", b""))
+        elif method == "GET" and path == "/":
             writer.write(_http_response(200, "OK", "text/html; charset=utf-8", DASHBOARD_HTML.encode("utf-8")))
         elif method == "GET" and path == "/api/status":
             writer.write(_json_response(200, "OK", relay.get_status()))
         elif method == "GET" and path == "/api/config":
             writer.write(_json_response(200, "OK", relay.get_masked_config()))
-        elif method == "POST" and path in ("/api/config", "/api/command", "/api/music"):
+        elif method == "GET" and path == "/api/music/auth/status":
+            writer.write(_json_response(200, "OK", relay.music_auth.get_status()))
+        elif method == "GET" and path == "/api/music/auth/spotify/callback":
+            code = (query_params.get("code") or [""])[0]
+            state = (query_params.get("state") or [""])[0]
+            try:
+                await relay.music_auth.exchange_spotify_code(code, state)
+                redir = (
+                    "HTTP/1.1 302 Found\r\n"
+                    "Location: /?spotify=connected\r\n"
+                    "Content-Length: 0\r\n"
+                    "Connection: close\r\n\r\n"
+                ).encode("ascii")
+                writer.write(redir)
+            except ValueError as err:
+                writer.write(_json_response(400, "Bad Request", {"error": str(err)}))
+        elif method == "POST" and path in (
+            "/api/config",
+            "/api/command",
+            "/api/music",
+            "/api/music/auth/ytmusic/start",
+            "/api/music/auth/ytmusic/poll",
+            "/api/music/auth/ytmusic/disconnect",
+            "/api/music/auth/spotify/start",
+            "/api/music/auth/spotify/disconnect",
+        ):
             try:
                 payload = json.loads(body_bytes.decode("utf-8") or "{}")
             except json.JSONDecodeError:
@@ -349,8 +840,30 @@ async def _handle_http_client(
                     writer.write(_json_response(200, "OK", await relay.dispatch_command(payload)))
                 except ValueError as err:
                     writer.write(_json_response(400, "Bad Request", {"error": str(err)}))
-            else:
+            elif path == "/api/music":
                 writer.write(_json_response(200, "OK", await relay.dispatch_music(payload)))
+            elif path == "/api/music/auth/ytmusic/start":
+                cid = str(payload.get("client_id", ""))
+                csec = str(payload.get("client_secret", ""))
+                relay.persist_music_oauth_client("ytmusic", cid, csec)
+                try:
+                    writer.write(_json_response(200, "OK", await relay.music_auth.start_ytmusic_device_login(cid, csec)))
+                except ValueError as err:
+                    writer.write(_json_response(400, "Bad Request", {"error": str(err)}))
+            elif path == "/api/music/auth/ytmusic/poll":
+                writer.write(_json_response(200, "OK", await relay.music_auth.poll_ytmusic_device_login()))
+            elif path == "/api/music/auth/ytmusic/disconnect":
+                writer.write(_json_response(200, "OK", relay.music_auth.disconnect_ytmusic()))
+            elif path == "/api/music/auth/spotify/start":
+                cid = str(payload.get("client_id", ""))
+                csec = str(payload.get("client_secret", ""))
+                relay.persist_music_oauth_client("spotify", cid, csec)
+                try:
+                    writer.write(_json_response(200, "OK", relay.music_auth.start_spotify_login(cid, csec)))
+                except ValueError as err:
+                    writer.write(_json_response(400, "Bad Request", {"error": str(err)}))
+            else:
+                writer.write(_json_response(200, "OK", relay.music_auth.disconnect_spotify()))
         else:
             writer.write(_json_response(404, "Not Found", {"error": "Not found"}))
 

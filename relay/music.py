@@ -15,10 +15,12 @@ import webbrowser
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
-logger = logging.getLogger("wannabevector.music")
+logger = logging.getLogger("grace.music")
 
 PCM_CHUNK_BYTES = 960  # 20 ms @ 24 kHz, 16-bit mono (480 samples * 2 bytes)
 ROBOT_STREAM_SOURCES = frozenset({"auto", "youtube", "ytmusic", "radio"})
+ALLOWED_COOKIE_BROWSERS = frozenset({"", "chrome", "edge", "firefox", "brave", "opera", "safari"})
+ALLOWED_MUSIC_SERVICES = frozenset({"auto", "ytmusic", "youtube", "spotify", "pandora", "radio", "bluetooth"})
 
 VK_MEDIA_NEXT_TRACK = 0xB0
 VK_MEDIA_PREV_TRACK = 0xB1
@@ -90,24 +92,59 @@ def send_windows_media_key(action: str) -> bool:
     return True
 
 
-async def default_stream_factory(query: str, source: str) -> AsyncIterator[bytes]:
+def _is_youtube_url(url: str) -> bool:
+    low = url.lower()
+    return "youtube.com/" in low or "youtu.be/" in low or "music.youtube.com/" in low
+
+
+def build_ytdlp_command(
+    ytdlp_bin: str,
+    query: str,
+    source: str,
+    cookies_browser: str = "",
+    cookies_file: str = "",
+) -> list[str]:
+    """Build yt-dlp arguments, attaching browser/file cookies when configured."""
+    cmd = [ytdlp_bin, "-f", "bestaudio", "-g"]
+    browser = cookies_browser.strip().lower()
+    cfile = cookies_file.strip()
+    if browser and browser in ALLOWED_COOKIE_BROWSERS:
+        cmd.extend(["--cookies-from-browser", browser])
+    elif cfile:
+        cmd.extend(["--cookies", cfile])
+
+    q = query.strip()
+    if q.startswith("http://") or q.startswith("https://"):
+        cmd.append(q)
+    else:
+        prefix = "ytsearch1:" if source in ("auto", "youtube", "ytmusic") else ""
+        cmd.append(f"{prefix}{q}")
+    return cmd
+
+
+async def default_stream_factory(
+    query: str,
+    source: str,
+    cookies_browser: str | None = None,
+    cookies_file: str | None = None,
+) -> AsyncIterator[bytes]:
     """Stream 24 kHz 16-bit mono PCM chunks via yt-dlp + ffmpeg."""
     ffmpeg_bin = shutil.which("ffmpeg")
     if not ffmpeg_bin:
         raise RuntimeError("ffmpeg not found on PATH for robot speaker streaming")
 
+    browser = (cookies_browser if cookies_browser is not None else os.getenv("YTDLP_COOKIES_BROWSER", "")).strip().lower()
+    cfile = (cookies_file if cookies_file is not None else os.getenv("YTDLP_COOKIES_FILE", "")).strip()
+
     target_url = query.strip()
-    if not (target_url.startswith("http://") or target_url.startswith("https://")):
+    is_http = target_url.startswith("http://") or target_url.startswith("https://")
+    if (not is_http) or _is_youtube_url(target_url):
         ytdlp_bin = shutil.which("yt-dlp")
         if not ytdlp_bin:
             raise RuntimeError("yt-dlp not found on PATH for search streaming")
-        prefix = "ytsearch1:" if source in ("auto", "youtube", "ytmusic") else ""
+        cmd = build_ytdlp_command(ytdlp_bin, target_url, source, browser, cfile)
         proc = await asyncio.create_subprocess_exec(
-            ytdlp_bin,
-            "-f",
-            "bestaudio",
-            "-g",
-            f"{prefix}{target_url}",
+            *cmd,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -157,15 +194,24 @@ class MusicController:
         output_mode: str | None = None,
         volume: int = 70,
         duck_gain: float = 0.15,
+        preferred_service: str | None = None,
+        cookies_browser: str | None = None,
+        cookies_file: str | None = None,
         media_key_fn: Callable[[str], bool] | None = None,
         open_url_fn: Callable[[str], bool] | None = None,
-        stream_factory: Callable[[str, str], AsyncIterator[bytes]] | None = None,
+        stream_factory: Callable[..., AsyncIterator[bytes]] | None = None,
     ) -> None:
         default_out = os.getenv("MUSIC_DEFAULT_OUTPUT", "robot").strip().lower()
         self.output_mode = (output_mode or default_out) if (output_mode or default_out) in ("robot", "pc") else "robot"
         self.volume = max(0, min(100, int(volume)))
         self.duck_gain = duck_gain
         self._duck_until = 0.0
+
+        pref = (preferred_service if preferred_service is not None else os.getenv("MUSIC_PREFERRED_SERVICE", "auto")).strip().lower()
+        self.preferred_service = pref if pref in ALLOWED_MUSIC_SERVICES else "auto"
+        browser = (cookies_browser if cookies_browser is not None else os.getenv("YTDLP_COOKIES_BROWSER", "")).strip().lower()
+        self.cookies_browser = browser if browser in ALLOWED_COOKIE_BROWSERS else ""
+        self.cookies_file = (cookies_file if cookies_file is not None else os.getenv("YTDLP_COOKIES_FILE", "")).strip()
 
         self._on_pcm_chunk = on_pcm_chunk
         self._media_key_fn = media_key_fn or send_windows_media_key
@@ -195,7 +241,12 @@ class MusicController:
 
     async def _run_robot_stream(self, query: str, source: str) -> None:
         try:
-            async for chunk in self._stream_factory(query, source):
+            stream = (
+                self._stream_factory(query, source, cookies_browser=self.cookies_browser, cookies_file=self.cookies_file)
+                if self._stream_factory is default_stream_factory
+                else self._stream_factory(query, source)
+            )
+            async for chunk in stream:
                 scaled = scale_pcm16_le(chunk, self.current_gain())
                 await self._on_pcm_chunk(scaled)
         except asyncio.CancelledError:
@@ -211,6 +262,8 @@ class MusicController:
         action = str(args.get("action", "")).lower()
         query = str(args.get("query", "")).strip()
         source = str(args.get("source", "auto")).lower()
+        if source == "auto" and self.preferred_service != "auto":
+            source = self.preferred_service
         cmds: list[dict[str, Any]] = []
 
         if action == "set_output":

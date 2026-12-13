@@ -30,102 +30,224 @@ const char PORTAL_HTML[] PROGMEM = R"rawliteral(<!DOCTYPE html>
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>WannaBeVector Setup</title>
+<title>Grace Setup</title>
 <style>
 :root{color-scheme:dark;--bg:#0b0f14;--card:#131a22;--b:#233040;--fg:#e6edf3;--m:#8b9bb0;--a:#00e5ff;--ok:#22c55e}
-*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg);padding:14px}
-.w{max-width:680px;margin:0 auto;display:grid;gap:14px}
-.c{background:var(--card);border:1px solid var(--b);border-radius:12px;padding:14px;display:grid;gap:10px}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg);padding:14px;font-size:14px}
+.w{max-width:600px;margin:0 auto;display:grid;gap:14px}
+.c{background:var(--card);border:1px solid var(--b);border-radius:14px;padding:16px;display:grid;gap:12px}
 h1{margin:0;font-size:18px;display:flex;justify-content:space-between;align-items:center}
-h2{margin:0;font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--m)}
+h2{margin:0;font-size:17px;color:var(--fg)}
+.sub{font-size:12px;color:var(--m);margin:0}
 .r{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-button{cursor:pointer;border:1px solid var(--b);background:#1a2430;color:var(--fg);padding:7px 11px;border-radius:8px;font-size:13px}
+.bw{display:flex;justify-content:space-between;align-items:center;gap:8px}
+button{cursor:pointer;border:1px solid var(--b);background:#1a2430;color:var(--fg);padding:8px 13px;border-radius:10px;font-size:13px}
 button.p{background:var(--a);color:#041016;border-color:transparent;font-weight:700}
-button.sw{width:26px;height:26px;border-radius:50%;padding:0}
-input,select{width:100%;padding:8px 10px;border-radius:8px;border:1px solid var(--b);background:#0d131a;color:var(--fg);font-size:13px}
-input[type=color]{width:44px;height:32px;padding:2px}
+button.on{border-color:var(--a);background:rgba(0,229,255,.16);color:var(--a)}
+button.sw{width:32px;height:32px;border-radius:50%;padding:0}
+.ch{width:100%;text-align:left;padding:11px 13px;border-radius:10px;border:1px solid var(--b);background:#0d131a;display:grid;gap:2px}
+.ch.sel{border-color:var(--a);background:rgba(0,229,255,.12)}
+.ch span{font-size:12px;color:var(--m)}
+input,select{width:100%;padding:9px 11px;border-radius:10px;border:1px solid var(--b);background:#0d131a;color:var(--fg);font-size:13px}
+input[type=color]{width:46px;height:34px;padding:2px}
+.cpill{display:inline-flex;align-items:center;gap:7px;cursor:pointer;border:1px solid var(--b);background:#1a2430;color:var(--fg);padding:6px 11px;border-radius:999px;font-size:12px;width:auto}
+.cpill:hover{border-color:var(--a)}
+.cdot{width:14px;height:14px;border-radius:50%;border:1px solid rgba(255,255,255,.35);display:inline-block}
+.cpill input[type=color]{position:absolute;opacity:0;width:0;height:0;padding:0;border:0}
+.batw{display:inline-flex;align-items:center;gap:6px}
+.bat{width:24px;height:12px;border:1.5px solid var(--m);border-radius:3px;padding:1.5px;position:relative;display:inline-flex;align-items:center}
+.bat::after{content:"";position:absolute;right:-4px;top:2px;width:2.5px;height:5px;background:var(--m);border-radius:0 1px 1px 0}
+.bf{height:100%;border-radius:1px;background:var(--ok);transition:width .3s}
 label{display:grid;gap:4px;font-size:12px;color:var(--m)}
-.nets{display:grid;gap:6px;max-height:170px;overflow-y:auto}
-.net{display:flex;justify-content:space-between;padding:8px 10px;border:1px solid var(--b);border-radius:8px;background:#0d131a;cursor:pointer;font-size:13px}
+.nets{display:grid;gap:6px;max-height:175px;overflow-y:auto}
+.net{display:flex;justify-content:space-between;padding:9px 11px;border:1px solid var(--b);border-radius:10px;background:#0d131a;cursor:pointer;font-size:13px}
 .net:hover{border-color:var(--a)}
 .msg{font-size:12px;color:var(--a);min-height:16px}
-.tag{font-size:11px;padding:3px 8px;border-radius:999px;border:1px solid var(--b);color:var(--m)}
+.tag{font-size:12px;padding:3px 9px;border-radius:999px;border:1px solid var(--b);color:var(--m)}
+.recap{background:#0d131a;border:1px solid var(--b);border-radius:10px;padding:12px;display:grid;gap:6px;font-size:13px}
+.hid{display:none!important}
+details{border:1px solid var(--b);border-radius:10px;padding:8px 10px;background:#0d131a}
+summary{cursor:pointer;font-size:12px;color:var(--m)}
 </style>
 </head>
 <body>
 <div class="w">
   <div class="c">
-    <h1>WannaBeVector <span id="st" class="tag">Loading...</span></h1>
-    <div id="sub" style="font-size:12px;color:var(--m)"></div>
+    <h1>Grace <span class="r"><span id="st" class="tag">Loading...</span><button id="vtog" onclick="togView()">Setup</button></span></h1>
+    <div class="bw sub"><span id="sub">IP: —</span><span id="batw" class="batw"><span class="bat"><span id="bf" class="bf" style="width:0%"></span></span><span id="bat-txt">—</span></span></div>
   </div>
 
-  <div class="c">
-    <h2>1. Eyes &amp; Color Studio (Works Offline)</h2>
+  <!-- 5-STEP CONSUMER SETUP WIZARD -->
+  <div id="wiz" class="c hid">
+    <div class="bw"><span id="wcnt" class="tag">Step 1 of 5</span><span id="wtit" class="sub">Pick Your Look</span></div>
+
+    <div id="ws1" style="display:grid;gap:12px">
+      <h2>1. Pick Your Robot's Look</h2>
+      <p class="sub">Tap a color or mood to test Grace's eyes live.</p>
+      <div class="r">
+        <button class="sw" style="background:#00E5FF" onclick="face(null,'#00E5FF')"></button>
+        <button class="sw" style="background:#00FF66" onclick="face(null,'#00FF66')"></button>
+        <button class="sw" style="background:#FFB300" onclick="face(null,'#FFB300')"></button>
+        <button class="sw" style="background:#C060FF" onclick="face(null,'#C060FF')"></button>
+        <label class="cpill"><span class="cdot" id="cdot-w" style="background:#00E5FF"></span><span>Custom Color</span><input id="cp" type="color" value="#00E5FF" onchange="face(null,this.value)"/></label>
+      </div>
+      <div class="r" id="wmoods"></div>
+      <div id="fmsg" class="msg"></div>
+    </div>
+
+    <div id="ws2" class="hid" style="display:grid;gap:10px">
+      <h2>2. Connect to Wi-Fi</h2>
+      <p class="sub">Pick your home 2.4 GHz Wi-Fi network.</p>
+      <div class="r"><button onclick="scanWifi()">Rescan Wi-Fi</button><span id="scmsg" class="sub"></span></div>
+      <div id="nets" class="nets"></div>
+      <label>Network Name (SSID)<input id="ssid" placeholder="Tap a network above or type name" oninput="showPw()"/></label>
+      <div id="pwwrap" class="hid">
+        <label>Wi-Fi Password <span id="pwtag" style="color:var(--ok)"></span><input id="pass" type="password" placeholder="Enter Wi-Fi password (blank keeps saved)"/></label>
+      </div>
+    </div>
+
+    <div id="ws3" class="hid" style="display:grid;gap:10px">
+      <h2>3. Choose Your Robot's Brain</h2>
+      <p class="sub">Use cloud AI directly on the robot, or pair with your PC Companion.</p>
+      <button class="ch sel" id="br-gemini" onclick="pickBrain('direct','gemini')"><strong>Google Gemini (Recommended)</strong><span>Works directly over Wi-Fi — no PC needed</span></button>
+      <button class="ch" id="br-openai" onclick="pickBrain('direct','openai')"><strong>ChatGPT (OpenAI)</strong><span>Direct cloud voice/chat</span></button>
+      <button class="ch" id="br-anthropic" onclick="pickBrain('direct','anthropic')"><strong>Claude (Anthropic)</strong><span>Direct cloud chat</span></button>
+      <button class="ch" id="br-relay" onclick="pickBrain('relay','')"><strong>PC Companion (Relay)</strong><span>Best for YouTube Premium music &amp; local AI</span></button>
+
+      <div id="direct-box" style="display:grid;gap:8px">
+        <label>Paste API Key <span id="aktag" style="color:var(--ok)"></span><input id="akey" type="password" placeholder="Blank keeps saved key"/></label>
+        <details><summary>More providers &amp; custom URL</summary>
+          <div style="display:grid;gap:8px;margin-top:8px">
+            <label>Provider<select id="aprov" onchange="pickProv()">
+              <option value="gemini">Google Gemini</option><option value="openai">OpenAI</option><option value="anthropic">Anthropic Claude</option>
+              <option value="openrouter">OpenRouter</option><option value="groq">Groq</option><option value="deepseek">DeepSeek</option><option value="xai">xAI (Grok)</option><option value="custom">Custom</option>
+            </select></label>
+            <label>Base URL<input id="aurl"/></label>
+            <label>Model<input id="amod"/></label>
+          </div>
+        </details>
+      </div>
+      <div id="relay-box" class="hid" style="display:grid;gap:8px">
+        <label>PC Companion Address<input id="rhost" placeholder="192.168.1.100"/></label>
+        <details><summary>Port (default 8765)</summary>
+          <label style="margin-top:6px">WebSocket Port<input id="rport" type="number" value="8765"/></label>
+        </details>
+      </div>
+      <select id="mode" class="hid"><option value="direct">direct</option><option value="relay">relay</option></select>
+    </div>
+
+    <div id="ws4" class="hid" style="display:grid;gap:10px">
+      <h2>4. Connect Your Music</h2>
+      <div class="r">
+        <button id="mt-hub" class="on" onclick="showMusTab('hub')">YouTube Premium / Spotify Login</button>
+        <button id="mt-free" onclick="showMusTab('free')">Free Radio &amp; Bluetooth</button>
+      </div>
+
+      <div id="mus-standalone" class="hid" style="display:grid;gap:10px">
+        <p class="sub">Free radio stations stream directly from somafm.com — no PC needed.</p>
+        <button class="ch sel" id="rs-lofi" onclick="pickRadio('lofi')"><strong>SomaFM — Groove Salad (Lofi / Chill)</strong><span>Source: somafm.com &middot; 100% commercial-free (no ads)</span></button>
+        <button class="ch" id="rs-chill" onclick="pickRadio('chill')"><strong>SomaFM — Drone Zone (Focus)</strong><span>Source: somafm.com &middot; 100% commercial-free (no ads)</span></button>
+        <button class="ch" id="rs-jazz" onclick="pickRadio('jazz')"><strong>SomaFM — Sonic Universe (Jazz)</strong><span>Source: somafm.com &middot; 100% commercial-free (no ads)</span></button>
+        <button class="ch" id="rs-custom" onclick="pickRadio('custom')"><strong>Custom Radio Stream URL</strong><span>Direct MP3 / AAC URL &middot; Ads may occur depending on station</span></button>
+        <button class="ch" id="rs-none" onclick="pickRadio('none')"><strong>No Music / Skip</strong><span>Voice &amp; expressions only</span></button>
+        <button class="ch" id="rs-bluetooth" onclick="pickRadio('bluetooth')"><strong>Bluetooth from Phone (Phone &rarr; Grace)</strong><span>Stream from your phone &middot; Ads depend on your phone's plan</span></button>
+        <input id="rurl" class="hid" placeholder="https://.../stream.mp3"/>
+        <div id="bt-tip-s" class="recap hid">
+          <span class="sub">Pair your phone with <strong>Grace-Audio</strong> in Bluetooth settings to play YouTube Premium, Spotify, or Apple Music straight to Grace's speaker.</span>
+        </div>
+        <div class="recap">
+          <span class="sub">Want YouTube Premium, Spotify, or Pandora sign-in? Choose Companion Hub (PC / Pi) in Step 3.</span>
+          <div><button onclick="pickBrain('relay','');wgo(-1)">Switch to Companion Hub</button></div>
+        </div>
+      </div>
+
+      <div id="mus-companion" style="display:grid;gap:10px">
+        <p class="sub">Sign in with your account on your Companion Hub, or pick a free option below.</p>
+        <button class="ch sel" id="ms-ytmusic" onclick="pickMus('ytmusic')"><strong>YouTube Premium / YT Music</strong><span>Source: music.youtube.com &middot; Ad-free with Premium (free tier may show ads on PC)</span></button>
+        <button class="ch" id="ms-spotify" onclick="pickMus('spotify')"><strong>Spotify</strong><span>Source: open.spotify.com &middot; Ad-free with Premium; ads occur on Spotify Free</span></button>
+        <button class="ch" id="ms-pandora" onclick="pickMus('pandora')"><strong>Pandora</strong><span>Source: pandora.com &middot; Ads occur on Pandora Free; Plus/Premium removes ads</span></button>
+        <button class="ch" id="ms-auto" onclick="pickMus('auto')"><strong>Free Radio / Skip</strong><span>Source: somafm.com (100% ad-free) or free YouTube (ads may occur on PC)</span></button>
+        <button class="ch" id="ms-bluetooth" onclick="pickMus('bluetooth')"><strong>Bluetooth from Phone (Phone &rarr; Grace)</strong><span>Stream from your phone &middot; Ads depend on your phone's plan</span></button>
+
+        <div id="bt-tip-c" class="recap hid">
+          <span class="sub">Pair your phone with <strong>Grace-Audio</strong> in Bluetooth settings to stream music directly from your phone to Grace.</span>
+        </div>
+
+        <div id="sp-tip-c" class="recap hid">
+          <div class="r">
+            <button class="p" onclick="startHubSpLogin()">Sign in with Spotify</button>
+            <span class="sub">Opens official Spotify OAuth on your Companion Hub</span>
+          </div>
+          <div id="nb-sp-msg" class="msg"></div>
+        </div>
+
+        <div id="yt-box" class="recap">
+          <div class="bw"><div style="font-weight:600">YouTube Music Account</div><span id="nb-yt-badge" class="tag">Not signed in</span></div>
+          <div id="nb-yt-out" class="r">
+            <button class="p" onclick="startHubYtLogin()">Sign in with YouTube Music</button>
+            <span class="sub">TV code at google.com/device</span>
+          </div>
+          <div id="nb-yt-pend" class="hid" style="display:grid;gap:6px">
+            <div class="bw"><span class="sub">Enter code at <a id="nb-yt-url" href="https://www.google.com/device" target="_blank" style="color:var(--a)">google.com/device</a>:</span><strong id="nb-yt-code" style="font-size:16px;letter-spacing:2px;color:var(--a)">—</strong></div>
+            <span class="sub">Waiting for phone approval...</span>
+          </div>
+          <div id="nb-yt-in" class="hid bw">
+            <span style="color:var(--ok);font-weight:600">Signed in &middot; YouTube Music</span>
+            <button onclick="disconnectHubAuth('ytmusic')">Sign Out</button>
+          </div>
+          <div id="nb-yt-msg" class="msg"></div>
+          <details>
+            <summary>Or use PC browser sign-in (Chrome / Edge / Firefox / Brave)</summary>
+            <div class="r" id="mbrs" style="margin-top:8px">
+              <button onclick="pickBr('chrome')" data-br="chrome">Chrome</button>
+              <button onclick="pickBr('edge')" data-br="edge">Edge</button>
+              <button onclick="pickBr('firefox')" data-br="firefox">Firefox</button>
+              <button onclick="pickBr('brave')" data-br="brave">Brave</button>
+              <button onclick="pickBr('')" data-br="">None</button>
+            </div>
+          </details>
+          <div class="r">
+            <span class="sub">Play on:</span>
+            <button id="mo-robot" onclick="pickOut('robot')">Grace Speaker</button>
+            <button id="mo-pc" onclick="pickOut('pc')">PC Speakers</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="ws5" class="hid" style="display:grid;gap:10px">
+      <h2>5. Ready to Go!</h2>
+      <div class="recap">
+        <div class="bw"><span class="sub">Eye Color</span><strong id="rc-col">#00E5FF</strong></div>
+        <div class="bw"><span class="sub">Wi-Fi</span><strong id="rc-net">—</strong></div>
+        <div class="bw"><span class="sub">Brain</span><strong id="rc-ai">Google Gemini</strong></div>
+        <div class="bw"><span class="sub">Music</span><strong id="rc-mus">YouTube Premium</strong></div>
+      </div>
+      <div id="smsg" class="msg"></div>
+    </div>
+
+    <div class="bw">
+      <button id="wbk" onclick="wgo(-1)">Back</button>
+      <div class="r">
+        <button id="wnx" class="p" onclick="wgo(1)">Next</button>
+        <button id="wfn" class="p hid" onclick="saveCfg()">Finish &amp; Connect</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- EVERYDAY HOME VIEW -->
+  <div id="home" class="c">
+    <div class="bw"><h2>Mood &amp; Chat</h2><span id="hm-mus" class="tag">YouTube Premium</span></div>
     <div class="r" id="moods"></div>
     <div class="r">
       <button class="sw" style="background:#00E5FF" onclick="face(null,'#00E5FF')"></button>
       <button class="sw" style="background:#00FF66" onclick="face(null,'#00FF66')"></button>
       <button class="sw" style="background:#FFB300" onclick="face(null,'#FFB300')"></button>
       <button class="sw" style="background:#C060FF" onclick="face(null,'#C060FF')"></button>
-      <input id="cp" type="color" value="#00E5FF" onchange="face(null,this.value)"/>
+      <label class="cpill"><span class="cdot" id="cdot-h" style="background:#00E5FF"></span><span>Custom Color</span><input id="cp-h" type="color" value="#00E5FF" onchange="face(null,this.value)"/></label>
     </div>
-    <div id="fmsg" class="msg"></div>
-  </div>
-
-  <div class="c">
-    <h2>2. 2.4 GHz Wi-Fi Network</h2>
-    <div class="r">
-      <button onclick="scanWifi()">Scan Wi-Fi</button>
-      <span id="scmsg" style="font-size:12px;color:var(--m)"></span>
-    </div>
-    <div id="nets" class="nets"></div>
-    <label>SSID <input id="ssid" placeholder="Select from scan or type SSID"/></label>
-    <label>Password <span id="pwtag" style="color:var(--ok)"></span><input id="pass" type="password" placeholder="Leave blank to keep saved"/></label>
-  </div>
-
-  <div class="c">
-    <h2>3. AI Connection Mode</h2>
-    <label>Mode
-      <select id="mode" onchange="toggleMode()">
-        <option value="direct">Standalone Direct-Cloud (No PC Required)</option>
-        <option value="relay">Optional LAN Relay (PC / Ollama / PC Music)</option>
-      </select>
-    </label>
-    <div id="relay-box" style="display:grid;gap:8px">
-      <label>Relay PC IP / Host <input id="rhost" placeholder="192.168.1.100"/></label>
-      <label>Relay WebSocket Port <input id="rport" type="number" value="8765"/></label>
-    </div>
-    <div id="direct-box" style="display:grid;gap:8px">
-      <label>AI Provider
-        <select id="aprov" onchange="pickProv()">
-          <option value="gemini">Google Gemini (Default)</option>
-          <option value="openai">OpenAI</option>
-          <option value="anthropic">Anthropic Claude</option>
-          <option value="openrouter">OpenRouter</option>
-          <option value="groq">Groq</option>
-          <option value="deepseek">DeepSeek</option>
-          <option value="xai">xAI (Grok)</option>
-          <option value="custom">Custom OpenAI-Compatible</option>
-        </select>
-      </label>
-      <label>API Base URL
-        <input id="aurl" placeholder="https://generativelanguage.googleapis.com/v1beta/openai"/>
-      </label>
-      <label>Model <input id="amod" placeholder="gemini-2.5-flash"/></label>
-      <label>API Key <span id="aktag" style="color:var(--ok)"></span>
-        <input id="akey" type="password" placeholder="Leave blank to keep saved key"/>
-      </label>
-    </div>
-    <div class="r">
-      <button class="p" onclick="saveCfg()">Save &amp; Reboot</button>
-      <span id="smsg" class="msg"></span>
-    </div>
-  </div>
-
-  <div class="c" id="chat-box">
-    <h2>4. Standalone Quick Chat (Direct-Cloud)</h2>
-    <div class="r">
-      <input id="chat-in" placeholder="Say hi or ask Vector to smile..." style="flex:1"/>
+    <div class="r" id="chat-box">
+      <input id="chat-in" placeholder="Say hi or ask Grace to smile..." style="flex:1"/>
       <button class="p" onclick="sendChat()">Send</button>
     </div>
     <div id="chat-out" class="msg"></div>
@@ -133,8 +255,14 @@ label{display:grid;gap:4px;font-size:12px;color:var(--m)}
 </div>
 <script>
 const M=["neutral","happy","curious","listening","speaking","sleepy","startled","angry"];
-const mb=document.getElementById("moods");
-M.forEach(m=>{const b=document.createElement("button");b.textContent=m;b.onclick=()=>face(m,null);mb.appendChild(b);});
+const mBtns=[];
+function drawMoods(){mBtns.forEach(x=>x.b.className=x.m===curMood?"on":"");}
+let curMood="neutral",msvc="ytmusic",mbr="chrome",mout="robot",rsta="lofi",musTab="free",ytAuthOk=false,spAuthOk=false;
+["moods","wmoods"].forEach(id=>{
+  const box=document.getElementById(id);
+  M.forEach(m=>{const b=document.createElement("button");b.textContent=m;b.style.textTransform="capitalize";b.onclick=()=>face(m,null);box.appendChild(b);mBtns.push({b,m});});
+});
+drawMoods();
 const PRESETS={
   gemini:["https://generativelanguage.googleapis.com/v1beta/openai","gemini-2.5-flash"],
   openai:["https://api.openai.com/v1","gpt-4o-mini"],
@@ -144,19 +272,155 @@ const PRESETS={
   deepseek:["https://api.deepseek.com/v1","deepseek-chat"],
   xai:["https://api.x.ai/v1","grok-3-mini"]
 };
+let wstep=1,inWiz=false,scanned=false;
+function setView(w){
+  inWiz=w;
+  document.getElementById("wiz").classList.toggle("hid",!w);
+  document.getElementById("home").classList.toggle("hid",w);
+  document.getElementById("vtog").textContent=w?"Home":"Run Setup";
+  if(w)drawStep();
+}
+function togView(){setView(!inWiz);}
+function drawStep(){
+  const titles=["Pick Your Look","Connect Wi-Fi","Robot Brain","Music Login","Ready!"];
+  for(let i=1;i<=5;i++)document.getElementById("ws"+i).classList.toggle("hid",i!==wstep);
+  document.getElementById("wcnt").textContent="Step "+wstep+" of 5";
+  document.getElementById("wtit").textContent=titles[wstep-1];
+  document.getElementById("wbk").classList.toggle("hid",wstep===1);
+  document.getElementById("wnx").classList.toggle("hid",wstep===5);
+  document.getElementById("wfn").classList.toggle("hid",wstep!==5);
+  if(wstep===2&&!scanned){scanned=true;scanWifi();}
+  if(wstep===5){
+    document.getElementById("rc-col").textContent=document.getElementById("cp").value;
+    document.getElementById("rc-net").textContent=document.getElementById("ssid").value||"Not set";
+    document.getElementById("rc-ai").textContent=document.getElementById("mode").value==="relay"?"PC Companion":document.getElementById("aprov").value;
+    document.getElementById("rc-mus").textContent=musLabel();
+  }
+}
+function wgo(d){wstep=Math.max(1,Math.min(5,wstep+d));drawStep();}
+function musLabel(){
+  if(musTab==="free"){
+    const u=document.getElementById("rurl").value.trim();
+    return {lofi:"SomaFM: Groove Salad",chill:"SomaFM: Drone Zone",jazz:"SomaFM: Sonic Universe",custom:(u||"Custom Radio URL"),none:"No Music",bluetooth:"Bluetooth (Phone -> Grace)"}[rsta]||rsta;
+  }
+  if(msvc==="bluetooth")return "Bluetooth (Phone -> Grace)";
+  if(msvc==="spotify")return spAuthOk?"Spotify (Signed in)":"Spotify (PC)";
+  if(msvc==="pandora")return "Pandora (PC)";
+  if(msvc==="auto")return "Free Radio / Skip";
+  return ytAuthOk?"YouTube Premium (Signed in)":("YouTube Premium"+(mbr?" ("+mbr+")":" (Free YT)"));
+}
+function syncMusUi(){
+  const lbl=musLabel();
+  document.getElementById("hm-mus").textContent=lbl;
+  const rc=document.getElementById("rc-mus");if(rc)rc.textContent=lbl;
+}
+function pickRadio(r){
+  musTab="free";rsta=r;
+  ["lofi","chill","jazz","custom","none","bluetooth"].forEach(k=>document.getElementById("rs-"+k).classList.toggle("sel",k===r));
+  document.getElementById("rurl").classList.toggle("hid",r!=="custom");
+  document.getElementById("bt-tip-s").classList.toggle("hid",r!=="bluetooth");
+  syncMusUi();
+}
+function pickMus(s){
+  musTab="hub";msvc=s;
+  ["ytmusic","spotify","pandora","auto","bluetooth"].forEach(k=>document.getElementById("ms-"+k).classList.toggle("sel",k===s));
+  document.getElementById("yt-box").classList.toggle("hid",s!=="ytmusic"&&s!=="youtube");
+  document.getElementById("sp-tip-c").classList.toggle("hid",s!=="spotify");
+  document.getElementById("bt-tip-c").classList.toggle("hid",s!=="bluetooth");
+  if(s==="spotify"||s==="pandora")pickOut("pc");
+  syncMusUi();
+}
+function pickBr(b){
+  mbr=b;
+  document.querySelectorAll("#mbrs button").forEach(el=>el.className=el.dataset.br===b?"on":"");
+  syncMusUi();
+}
+function pickOut(o){
+  mout=o;
+  document.getElementById("mo-robot").className=o==="robot"?"on":"";
+  document.getElementById("mo-pc").className=o==="pc"?"on":"";
+}
+function showPw(){document.getElementById("pwwrap").classList.toggle("hid",!document.getElementById("ssid").value.trim());}
+function pickBrain(mode,prov){
+  document.getElementById("mode").value=mode;
+  if(prov){document.getElementById("aprov").value=prov;pickProv();}
+  ["gemini","openai","anthropic","relay"].forEach(k=>{
+    document.getElementById("br-"+k).classList.toggle("sel",mode==="relay"?k==="relay":prov===k);
+  });
+  toggleMode();
+}
 function pickProv(){
   const p=document.getElementById("aprov").value;
   if(PRESETS[p]){document.getElementById("aurl").value=PRESETS[p][0];document.getElementById("amod").value=PRESETS[p][1];}
+}
+function showMusTab(t){
+  musTab=t;
+  const isHub=t==="hub";
+  document.getElementById("mt-hub").className=isHub?"on":"";
+  document.getElementById("mt-free").className=isHub?"":"on";
+  document.getElementById("mus-companion").classList.toggle("hid",!isHub);
+  document.getElementById("mus-standalone").classList.toggle("hid",isHub);
+  syncMusUi();
+}
+let hubYtTimer=null;
+function hubBase(){return "http://"+(document.getElementById("rhost").value.trim()||"192.168.1.100")+":8080";}
+async function startHubYtLogin(){
+  const msg=document.getElementById("nb-yt-msg");msg.textContent="Contacting Companion Hub...";
+  try{
+    const r=await fetch(hubBase()+"/api/music/auth/ytmusic/start",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
+    const d=await r.json();
+    if(d.error){msg.textContent=d.error;return;}
+    msg.textContent="";
+    document.getElementById("nb-yt-out").classList.add("hid");
+    document.getElementById("nb-yt-pend").classList.remove("hid");
+    document.getElementById("nb-yt-code").textContent=d.user_code;
+    document.getElementById("nb-yt-url").href=d.verification_url||"https://www.google.com/device";
+    if(hubYtTimer)clearInterval(hubYtTimer);
+    hubYtTimer=setInterval(async()=>{
+      const p=await (await fetch(hubBase()+"/api/music/auth/ytmusic/poll",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"})).json();
+      if(p.status==="connected"){
+        clearInterval(hubYtTimer);hubYtTimer=null;ytAuthOk=true;
+        document.getElementById("nb-yt-pend").classList.add("hid");
+        document.getElementById("nb-yt-in").classList.remove("hid");
+        document.getElementById("nb-yt-badge").textContent="Signed in";
+        syncMusUi();
+      }
+    },Math.max(2000,(d.interval||5)*1000));
+  }catch(e){msg.textContent="Connect Grace to Wi-Fi & run Companion Hub ("+hubBase()+") first.";}
+}
+async function startHubSpLogin(){
+  const msg=document.getElementById("nb-sp-msg");msg.textContent="Opening Spotify...";
+  try{
+    const d=await (await fetch(hubBase()+"/api/music/auth/spotify/start",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"})).json();
+    if(d.error){msg.textContent=d.error;return;}
+    if(d.auth_url)window.open(d.auth_url,"_blank");
+    msg.textContent="";
+  }catch(e){msg.textContent="Connect Grace to Wi-Fi & run Companion Hub ("+hubBase()+") first.";}
+}
+async function disconnectHubAuth(svc){
+  try{await fetch(hubBase()+"/api/music/auth/"+svc+"/disconnect",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});}catch(e){}
+  if(svc==="ytmusic")ytAuthOk=false;
+  if(svc==="spotify")spAuthOk=false;
+  document.getElementById("nb-yt-in").classList.add("hid");
+  document.getElementById("nb-yt-out").classList.remove("hid");
+  document.getElementById("nb-yt-badge").textContent="Not signed in";
+  syncMusUi();
 }
 function toggleMode(){
   const d=document.getElementById("mode").value==="direct";
   document.getElementById("direct-box").style.display=d?"grid":"none";
   document.getElementById("relay-box").style.display=d?"none":"grid";
+  showMusTab(d?"free":"hub");
+  document.getElementById("hm-mus").textContent=musLabel();
+}
+function syncCol(c){
+  document.getElementById("cp").value=c;document.getElementById("cp-h").value=c;
+  document.getElementById("cdot-w").style.background=c;document.getElementById("cdot-h").style.background=c;
 }
 async function face(mood,color){
-  const body={};if(mood)body.mood=mood;if(color){body.color=color;document.getElementById("cp").value=color;}
+  const body={};if(mood){curMood=mood;drawMoods();body.mood=mood;}if(color){body.color=color;syncCol(color);}
   const r=await fetch("/api/face",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
-  const d=await r.json();document.getElementById("fmsg").textContent=d.ok?"Updated Node A eyes":"Failed";
+  const d=await r.json();document.getElementById("fmsg").textContent=d.ok?"Updated Grace's eyes!":"Failed";
 }
 async function scanWifi(){
   document.getElementById("scmsg").textContent="Scanning...";
@@ -166,25 +430,34 @@ async function scanWifi(){
   list.forEach(n=>{
     const d=document.createElement("div");d.className="net";
     d.innerHTML=`<span>${n.ssid}</span><span>${n.rssi} dBm ${n.secure?"🔒":"🔓"}</span>`;
-    d.onclick=()=>{document.getElementById("ssid").value=n.ssid;};
+    d.onclick=()=>{document.getElementById("ssid").value=n.ssid;showPw();};
     box.appendChild(d);
   });
 }
 async function loadCfg(){
   const c=await (await fetch("/api/config")).json();
-  document.getElementById("ssid").value=c.wifi_ssid||"";
+  document.getElementById("ssid").value=c.wifi_ssid||"";showPw();
   document.getElementById("pwtag").textContent=c.wifi_pass_set?"(saved)":"";
-  document.getElementById("mode").value=c.conn_mode||"relay";
   document.getElementById("rhost").value=c.relay_host||"";
   document.getElementById("rport").value=c.relay_port||8765;
   document.getElementById("aprov").value=c.ai_provider||"gemini";
   document.getElementById("aurl").value=c.ai_base_url||"https://generativelanguage.googleapis.com/v1beta/openai";
   document.getElementById("amod").value=c.ai_model||"gemini-2.5-flash";
   document.getElementById("aktag").textContent=c.api_key_set?"(saved)":"";
-  if(c.eye_color)document.getElementById("cp").value=c.eye_color;
-  toggleMode();
+  if(c.eye_color)syncCol(c.eye_color);
+  pickBrain(c.conn_mode||"relay",c.ai_provider||"gemini");
+  const rs=c.radio_station||"lofi";
+  if(rs.startsWith("http")){document.getElementById("rurl").value=rs;pickRadio("custom");}
+  else{pickRadio(rs);}
+  pickMus(c.music_service||"ytmusic");
+  pickBr(c.music_browser!==undefined?c.music_browser:"chrome");
+  pickOut(c.music_output||"robot");
+  const isRadio=c.music_service==="radio"||(c.conn_mode==="direct"&&c.music_service!=="ytmusic"&&c.music_service!=="spotify"&&c.music_service!=="pandora");
+  showMusTab(isRadio?"free":"hub");
+  return c;
 }
 async function saveCfg(){
+  const svc=(musTab==="hub")?msvc:(rsta==="bluetooth"?"bluetooth":"radio");
   const p={
     wifi_ssid:document.getElementById("ssid").value.trim(),
     conn_mode:document.getElementById("mode").value,
@@ -193,12 +466,16 @@ async function saveCfg(){
     ai_provider:document.getElementById("aprov").value,
     ai_base_url:document.getElementById("aurl").value.trim(),
     ai_model:document.getElementById("amod").value.trim(),
-    eye_color:document.getElementById("cp").value
+    eye_color:document.getElementById("cp").value,
+    music_service:svc,
+    music_browser:mbr,
+    music_output:mout,
+    radio_station:(rsta==="custom"?(document.getElementById("rurl").value.trim()||"lofi"):rsta)
   };
   const pw=document.getElementById("pass").value;if(pw)p.wifi_pass=pw;
   const ak=document.getElementById("akey").value.trim();if(ak)p.ai_api_key=ak;
   await fetch("/api/save",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(p)});
-  document.getElementById("smsg").textContent="Saved! Rebooting...";
+  document.getElementById("smsg").textContent="Saving & connecting to Wi-Fi...";
 }
 async function sendChat(){
   const t=document.getElementById("chat-in").value.trim();if(!t)return;
@@ -206,14 +483,29 @@ async function sendChat(){
   const r=await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({prompt:t})});
   const d=await r.json();document.getElementById("chat-out").textContent=d.reply||d.error||"Done";
 }
+function battPct(v){
+  if(!v||v<=0)return 0;
+  const c=v>5?v/2:v;
+  const pts=[[3.3,0],[3.5,10],[3.7,35],[3.85,60],[4.0,82],[4.2,100]];
+  if(c<=3.3)return 0;if(c>=4.2)return 100;
+  for(let i=1;i<pts.length;i++){if(c<=pts[i][0]){const[v0,p0]=pts[i-1],[v1,p1]=pts[i];return Math.round(p0+(c-v0)/(v1-v0)*(p1-p0));}}
+  return 100;
+}
 async function loadStatus(){
   try{
     const s=await (await fetch("/api/status")).json();
-    document.getElementById("st").textContent=s.ap_mode?"AP Setup":"Wi-Fi OK";
-    document.getElementById("sub").textContent=`IP: ${s.ip} | Mode: ${s.conn_mode} | Node A: ${s.node_a_mode} | VBAT: ${s.vbat}V`;
-  }catch(e){}
+    document.getElementById("st").textContent=s.ap_mode?"Setup Needed":"Connected";
+    document.getElementById("sub").textContent=`IP: ${s.ip}`;
+    const v=Number(s.vbat||0);
+    if(v>0){
+      const p=battPct(v),bf=document.getElementById("bf");
+      bf.style.width=p+"%";bf.style.background=p>=50?"var(--ok)":p>=20?"#f59e0b":"#ef4444";
+      document.getElementById("bat-txt").textContent=`${p}% · ${v.toFixed(2)}V`;
+    }else{document.getElementById("bat-txt").textContent="—";}
+    return s;
+  }catch(e){return null;}
 }
-loadCfg();loadStatus();setInterval(loadStatus,3000);
+(async()=>{const c=await loadCfg();const s=await loadStatus();setView(!c.wifi_ssid||(s&&s.ap_mode));setInterval(loadStatus,3000);})();
 </script>
 </body>
 </html>)rawliteral";
@@ -229,7 +521,11 @@ void load_config_from_nvs() {
     cfg.ai_api_key  = prefs.getString("akey", "");
     cfg.ai_base_url = prefs.getString("aurl", "https://generativelanguage.googleapis.com/v1beta/openai");
     cfg.ai_model    = prefs.getString("amod", "gemini-2.5-flash");
-    cfg.eye_color   = prefs.getString("color", "#00E5FF");
+    cfg.eye_color     = prefs.getString("color", "#00E5FF");
+    cfg.music_service = prefs.getString("msvc", "ytmusic");
+    cfg.music_browser = prefs.getString("mbr", "chrome");
+    cfg.music_output  = prefs.getString("mout", "robot");
+    cfg.radio_station = prefs.getString("rsta", "lofi");
     prefs.end();
 
     if (cfg.wifi_ssid.isEmpty() && strcmp(WIFI_SSID, "YOUR_WIFI_SSID") != 0) {
@@ -253,6 +549,10 @@ void save_config_to_nvs() {
     prefs.putString("aurl", cfg.ai_base_url);
     prefs.putString("amod", cfg.ai_model);
     prefs.putString("color", cfg.eye_color);
+    prefs.putString("msvc", cfg.music_service);
+    prefs.putString("mbr", cfg.music_browser);
+    prefs.putString("mout", cfg.music_output);
+    prefs.putString("rsta", cfg.radio_station);
     prefs.end();
 }
 
@@ -295,6 +595,10 @@ void handle_get_config() {
     doc["ai_model"]      = cfg.ai_model;
     doc["api_key_set"]   = !cfg.ai_api_key.isEmpty();
     doc["eye_color"]     = cfg.eye_color;
+    doc["music_service"] = cfg.music_service;
+    doc["music_browser"] = cfg.music_browser;
+    doc["music_output"]  = cfg.music_output;
+    doc["radio_station"] = cfg.radio_station;
     String out;
     serializeJson(doc, out);
     server.send(200, "application/json", out);
@@ -370,7 +674,11 @@ void handle_save() {
     if (!doc["ai_base_url"].isNull())cfg.ai_base_url = doc["ai_base_url"].as<String>();
     if (!doc["ai_model"].isNull())   cfg.ai_model    = doc["ai_model"].as<String>();
     if (!doc["ai_api_key"].isNull() && strlen(doc["ai_api_key"] | "") > 0) cfg.ai_api_key = doc["ai_api_key"].as<String>();
-    if (!doc["eye_color"].isNull())  cfg.eye_color   = doc["eye_color"].as<String>();
+    if (!doc["eye_color"].isNull())     cfg.eye_color     = doc["eye_color"].as<String>();
+    if (!doc["music_service"].isNull()) cfg.music_service = doc["music_service"].as<String>();
+    if (!doc["music_browser"].isNull()) cfg.music_browser = doc["music_browser"].as<String>();
+    if (!doc["music_output"].isNull())  cfg.music_output  = doc["music_output"].as<String>();
+    if (!doc["radio_station"].isNull()) cfg.radio_station = doc["radio_station"].as<String>();
 
     save_config_to_nvs();
     server.send(200, "application/json", "{\"ok\":true}");
@@ -395,11 +703,11 @@ void setup_portal_init() {
     if (!sta_connected) {
         ap_active = true;
         WiFi.mode(WIFI_AP_STA);
-        WiFi.softAP("WannaBeVector-Setup");
+        WiFi.softAP("Grace-Setup");
         dns.start(53, "*", WiFi.softAPIP());
     } else {
         ap_active = false;
-        MDNS.begin("wannabevector");
+        MDNS.begin("grace");
     }
 
     server.on("/", HTTP_GET, handle_root);

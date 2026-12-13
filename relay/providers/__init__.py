@@ -1,4 +1,4 @@
-"""Pluggable AI provider registry for WannaBeVector relay."""
+"""Pluggable AI provider registry for Grace relay."""
 
 from __future__ import annotations
 

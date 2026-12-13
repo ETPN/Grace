@@ -55,7 +55,7 @@ String post_anthropic(const DeviceConfig& cfg, const char* prompt) {
     JsonDocument req;
     req["model"] = cfg.ai_model;
     req["max_tokens"] = 256;
-    req["system"] = "You are Vector, a cute desktop robot. Use set_expression to react.";
+    req["system"] = "You are Grace, a clever, friendly desktop robot named in honor of Rear Admiral Grace Hopper. Use set_expression to react.";
 
     JsonArray msgs = req["messages"].to<JsonArray>();
     JsonObject usr = msgs.add<JsonObject>();
@@ -116,7 +116,7 @@ String post_openai_compat(const DeviceConfig& cfg, const char* prompt) {
     JsonArray msgs = req["messages"].to<JsonArray>();
     JsonObject sys = msgs.add<JsonObject>();
     sys["role"] = "system";
-    sys["content"] = "You are Vector, a cute desktop robot. Use set_expression and move_treads to react.";
+    sys["content"] = "You are Grace, a clever, friendly desktop robot named in honor of Rear Admiral Grace Hopper. Use set_expression and move_treads to react.";
     JsonObject usr = msgs.add<JsonObject>();
     usr["role"] = "user";
     usr["content"] = prompt;

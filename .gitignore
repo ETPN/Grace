@@ -12,6 +12,8 @@ __pycache__/
 # Secrets & local config (NEVER commit to public repo)
 .env
 relay/.env
+relay/.ytmusic_oauth.json
+relay/.spotify_oauth.json
 firmware/node_b_comms/src/secrets.h
 
 # IDE & OS

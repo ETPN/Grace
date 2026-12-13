@@ -1,4 +1,4 @@
-"""Unit and WebSocket integration tests for the multi-provider WannaBeVector relay."""
+"""Unit and WebSocket integration tests for the multi-provider Grace relay."""
 
 from __future__ import annotations
 
@@ -20,7 +20,8 @@ ROOT_DIR = RELAY_DIR.parent
 if str(RELAY_DIR) not in sys.path:
     sys.path.insert(0, str(RELAY_DIR))
 
-from music import MusicController, build_service_url, scale_pcm16_le  # noqa: E402
+from music import MusicController, build_service_url, build_ytdlp_command, scale_pcm16_le  # noqa: E402
+from music_auth import MusicAuthManager  # noqa: E402
 from providers import (  # noqa: E402
     PROVIDER_REGISTRY,
     AudioChunkEvent,
@@ -506,7 +507,7 @@ async def test_web_dashboard_config_commands_and_music(tmp_path: Path, monkeypat
 
             code, html = await http_req(web_port, "GET", "/")
             assert code == 200
-            assert "WannaBeVector Relay" in html
+            assert "Grace Companion" in html
 
             code, cfg_raw = await http_req(web_port, "GET", "/api/config")
             assert code == 200
@@ -525,6 +526,41 @@ async def test_web_dashboard_config_commands_and_music(tmp_path: Path, monkeypat
             updated = json.loads(updated_raw)
             assert updated["gemini_key_set"] is True
             assert "GEMINI_API_KEY=" + secret in env_file.read_text(encoding="utf-8")
+
+            code, mus_cfg_raw = await http_req(
+                web_port,
+                "POST",
+                "/api/config",
+                {
+                    "music_service": "ytmusic",
+                    "music_cookies_browser": "Chrome",
+                    "setup_complete": True,
+                },
+            )
+            assert code == 200
+            mus_cfg = json.loads(mus_cfg_raw)
+            assert mus_cfg["music_service"] == "ytmusic"
+            assert mus_cfg["music_cookies_browser"] == "chrome"
+            assert mus_cfg["setup_complete"] is True
+
+            # Invalid browser name is ignored gracefully
+            code, bad_br_raw = await http_req(
+                web_port,
+                "POST",
+                "/api/config",
+                {"music_cookies_browser": "unknown_browser"},
+            )
+            assert code == 200
+            assert json.loads(bad_br_raw)["music_cookies_browser"] == "chrome"
+
+            code, bt_cfg_raw = await http_req(
+                web_port,
+                "POST",
+                "/api/config",
+                {"music_service": "bluetooth"},
+            )
+            assert code == 200
+            assert json.loads(bt_cfg_raw)["music_service"] == "bluetooth"
 
             async with websockets.connect(f"ws://127.0.0.1:{ws_port}", proxy=None) as client:
                 await client.send(json.dumps({"t": "stat", "vbat": 3.91, "mode": "ONLINE", "head": 0, "lift": 0}))
@@ -577,3 +613,114 @@ async def test_relay_invokes_fallback_when_provider_unreachable() -> None:
 
     assert any(c.get("type") == "session_unavailable" for c in fallback_calls)
     assert any(c.get("ev") == "PETTED" for c in fallback_calls)
+
+
+def test_ytdlp_command_and_preferred_service_auth() -> None:
+    cmd_browser = build_ytdlp_command("yt-dlp", "lofi beats", "ytmusic", cookies_browser="Chrome")
+    assert cmd_browser == [
+        "yt-dlp", "-f", "bestaudio", "-g",
+        "--cookies-from-browser", "chrome",
+        "ytsearch1:lofi beats",
+    ]
+
+    cmd_file = build_ytdlp_command(
+        "yt-dlp",
+        "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
+        "ytmusic",
+        cookies_file="/tmp/yt_cookies.txt",
+    )
+    assert cmd_file == [
+        "yt-dlp", "-f", "bestaudio", "-g",
+        "--cookies", "/tmp/yt_cookies.txt",
+        "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
+    ]
+
+    # Invalid browser falls back cleanly without injecting unknown flag
+    cmd_invalid = build_ytdlp_command("yt-dlp", "chill jazz", "youtube", cookies_browser="invalid_browser")
+    assert "--cookies-from-browser" not in cmd_invalid
+
+
+@pytest.mark.asyncio
+async def test_music_controller_uses_preferred_service_for_auto() -> None:
+    async def noop(_pcm: bytes) -> None:
+        return
+
+    async def fake_stream(_q: str, _s: str):
+        yield b"\x00\x00" * 10
+
+    mc = MusicController(
+        on_pcm_chunk=noop,
+        output_mode="robot",
+        preferred_service="ytmusic",
+        cookies_browser="edge",
+        stream_factory=fake_stream,
+    )
+    res, cmds = await mc.handle_tool_call({"action": "play", "query": "synthwave", "source": "auto"}, lambda: 1)
+    await mc.stop()
+    assert res["source"] == "ytmusic"
+    assert res["output"] == "robot"
+    assert cmds == [{"t": "cmd", "seq": 1, "op": "emote", "val": "happy", "ms": 2500}]
+
+
+@pytest.mark.asyncio
+async def test_music_oauth_device_and_spotify_flows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("YTMUSIC_CLIENT_ID", "yt-client-id")
+    monkeypatch.setenv("YTMUSIC_CLIENT_SECRET", "yt-client-secret")
+    monkeypatch.setenv("SPOTIFY_CLIENT_ID", "sp-client-id")
+    monkeypatch.setenv("SPOTIFY_CLIENT_SECRET", "sp-client-secret")
+
+    poll_count = 0
+
+    async def fake_http_post(url: str, form_data: dict[str, str], _headers=None):
+        nonlocal poll_count
+        if "device/code" in url:
+            return 200, {
+                "device_code": "dev_secret_123",
+                "user_code": "GRAC-E42X",
+                "verification_url": "https://www.google.com/device",
+                "expires_in": 1800,
+                "interval": 5,
+            }
+        if "oauth2.googleapis.com/token" in url:
+            poll_count += 1
+            if poll_count == 1:
+                return 428, {"error": "authorization_pending"}
+            return 200, {"access_token": "yt_tok_abc", "refresh_token": "yt_ref_xyz"}
+        if "accounts.spotify.com/api/token" in url:
+            return 200, {"access_token": "sp_tok_123", "refresh_token": "sp_ref_456"}
+        return 404, {"error": "unknown"}
+
+    mgr = MusicAuthManager(data_dir=tmp_path, http_post=fake_http_post)
+    assert mgr.get_status()["ytmusic_connected"] is False
+
+    # 1. Start YouTube Music TV device login
+    start_res = await mgr.start_ytmusic_device_login()
+    assert start_res["status"] == "pending"
+    assert start_res["user_code"] == "GRAC-E42X"
+    assert "device_code" not in start_res
+
+    # First poll pending, second poll approved
+    assert (await mgr.poll_ytmusic_device_login())["status"] == "pending"
+    assert (await mgr.poll_ytmusic_device_login())["status"] == "connected"
+    st = mgr.get_status()
+    assert st["ytmusic_connected"] is True
+    assert "yt_tok_abc" not in json.dumps(st)
+
+    assert mgr.disconnect_ytmusic()["status"] == "disconnected"
+    assert mgr.get_status()["ytmusic_connected"] is False
+
+    # 2. Spotify OAuth URL + callback exchange + CSRF state check
+    sp_start = mgr.start_spotify_login()
+    assert sp_start["status"] == "redirect"
+    assert "accounts.spotify.com/authorize" in sp_start["auth_url"]
+    state = mgr._pending_sp_state
+    assert state
+
+    with pytest.raises(ValueError, match="Invalid Spotify OAuth state"):
+        await mgr.exchange_spotify_code("code123", "wrong_state")
+
+    ex = await mgr.exchange_spotify_code("code123", state)
+    assert ex["status"] == "connected"
+    assert mgr.get_status()["spotify_connected"] is True
+    assert mgr.disconnect_spotify()["status"] == "disconnected"
+    assert mgr.get_status()["spotify_connected"] is False

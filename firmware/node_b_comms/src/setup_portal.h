@@ -13,6 +13,10 @@ struct DeviceConfig {
     String ai_base_url;
     String ai_model;
     String eye_color;   // "#00E5FF"
+    String music_service; // "ytmusic", "spotify", "pandora", "auto"
+    String music_browser; // "chrome", "edge", "firefox", "brave", ""
+    String music_output;  // "robot" or "pc"
+    String radio_station; // "lofi", "chill", "jazz", "none", or custom URL
 };
 
 void setup_portal_init();

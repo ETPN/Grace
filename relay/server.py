@@ -14,7 +14,8 @@ from dotenv import load_dotenv
 import websockets
 from websockets.asyncio.server import ServerConnection, serve
 
-from music import MusicController
+from music import ALLOWED_COOKIE_BROWSERS, ALLOWED_MUSIC_SERVICES, MusicController
+from music_auth import MusicAuthManager
 from providers import (
     AIProvider,
     AudioChunkEvent,
@@ -42,7 +43,7 @@ from web_ui import start_web_dashboard
 
 load_dotenv()
 
-logger = logging.getLogger("wannabevector.relay")
+logger = logging.getLogger("grace.relay")
 
 FRAME_PCM = 0x01
 FRAME_JPEG = 0x02
@@ -105,12 +106,14 @@ class RelayServer:
         provider_name: str | None = None,
         music_factory: Callable[[Callable[[bytes], Awaitable[None]]], MusicController] | None = None,
         env_path: Path | None = None,
+        music_auth: MusicAuthManager | None = None,
     ) -> None:
         self._provider_name = provider_name
         self._session_factory = session_factory or (lambda: create_provider_session(self._provider_name))
         self._fallback_handler = fallback_handler or fallback_local_llm
         self._music_factory = music_factory or (lambda send_pcm: MusicController(on_pcm_chunk=send_pcm))
         self._env_path = env_path or (Path(__file__).resolve().parent / ".env")
+        self.music_auth = music_auth or MusicAuthManager(data_dir=self._env_path.parent)
         self._seq = 0
 
         self.active_websocket: ServerConnection | None = None
@@ -127,6 +130,8 @@ class RelayServer:
     def get_status(self) -> dict[str, Any]:
         music_out = self.active_music.output_mode if self.active_music else os.getenv("MUSIC_DEFAULT_OUTPUT", "robot")
         music_vol = self.active_music.volume if self.active_music else 70
+        music_svc = self.active_music.preferred_service if self.active_music else os.getenv("MUSIC_PREFERRED_SERVICE", "auto").strip().lower()
+        music_browser = self.active_music.cookies_browser if self.active_music else os.getenv("YTDLP_COOKIES_BROWSER", "").strip().lower()
         return {
             "connected": self.active_websocket is not None,
             "provider": resolve_provider_name(self._provider_name),
@@ -136,19 +141,49 @@ class RelayServer:
             "current_eye_color": self.current_eye_color,
             "music_output": music_out,
             "music_volume": music_vol,
+            "music_service": music_svc,
+            "music_cookies_browser": music_browser,
+            "music_auth": self.music_auth.get_status(),
         }
 
     def get_masked_config(self) -> dict[str, Any]:
+        any_key = any(_is_key_set(k) for k in ("GEMINI_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "AI_API_KEY"))
+        setup_flag = os.getenv("SETUP_COMPLETE", "").strip().lower() == "true"
+        setup_complete = setup_flag or any_key or resolve_provider_name(self._provider_name) == "offline"
         return {
+            "setup_complete": setup_complete,
             "ai_provider": resolve_provider_name(self._provider_name),
             "ai_base_url": os.getenv("AI_BASE_URL", ""),
             "ai_model": os.getenv("AI_MODEL") or os.getenv("GEMINI_LIVE_MODEL") or os.getenv("OPENAI_REALTIME_MODEL") or os.getenv("ANTHROPIC_MODEL") or "",
             "music_default_output": os.getenv("MUSIC_DEFAULT_OUTPUT", "robot"),
+            "music_service": os.getenv("MUSIC_PREFERRED_SERVICE", "auto").strip().lower(),
+            "music_cookies_browser": os.getenv("YTDLP_COOKIES_BROWSER", "").strip().lower(),
+            "music_cookies_file_set": bool(os.getenv("YTDLP_COOKIES_FILE", "").strip()),
             "gemini_key_set": _is_key_set("GEMINI_API_KEY"),
             "openai_key_set": _is_key_set("OPENAI_API_KEY"),
             "anthropic_key_set": _is_key_set("ANTHROPIC_API_KEY"),
             "ai_key_set": _is_key_set("AI_API_KEY"),
+            "music_auth": self.music_auth.get_status(),
         }
+
+    def persist_music_oauth_client(self, service: str, client_id: str, client_secret: str) -> None:
+        updates: dict[str, str] = {}
+        cid = client_id.strip()
+        csec = client_secret.strip()
+        if service == "ytmusic":
+            if cid:
+                updates["YTMUSIC_CLIENT_ID"] = cid
+            if csec:
+                updates["YTMUSIC_CLIENT_SECRET"] = csec
+        elif service == "spotify":
+            if cid:
+                updates["SPOTIFY_CLIENT_ID"] = cid
+            if csec:
+                updates["SPOTIFY_CLIENT_SECRET"] = csec
+        for k, v in updates.items():
+            os.environ[k] = v
+        if updates:
+            _write_env_updates(self._env_path, updates)
 
     def update_config(self, updates: dict[str, Any]) -> dict[str, Any]:
         env_updates: dict[str, str] = {}
@@ -171,7 +206,36 @@ class RelayServer:
                 env_updates["ANTHROPIC_MODEL"] = model
 
         if "music_default_output" in updates and updates["music_default_output"] in ("robot", "pc"):
-            env_updates["MUSIC_DEFAULT_OUTPUT"] = str(updates["music_default_output"])
+            out_mode = str(updates["music_default_output"])
+            env_updates["MUSIC_DEFAULT_OUTPUT"] = out_mode
+            if self.active_music is not None:
+                self.active_music.output_mode = out_mode
+
+        if "music_service" in updates:
+            svc = str(updates["music_service"]).strip().lower()
+            if svc in ALLOWED_MUSIC_SERVICES:
+                env_updates["MUSIC_PREFERRED_SERVICE"] = svc
+                if self.active_music is not None:
+                    self.active_music.preferred_service = svc
+
+        if "music_cookies_browser" in updates:
+            browser = str(updates["music_cookies_browser"]).strip().lower()
+            if browser in ALLOWED_COOKIE_BROWSERS:
+                env_updates["YTDLP_COOKIES_BROWSER"] = browser
+                if self.active_music is not None:
+                    self.active_music.cookies_browser = browser
+
+        if "music_cookies_file" in updates:
+            cfile = str(updates["music_cookies_file"]).strip()
+            env_updates["YTDLP_COOKIES_FILE"] = cfile
+            if self.active_music is not None:
+                self.active_music.cookies_file = cfile
+
+        if "setup_complete" in updates:
+            if updates["setup_complete"] is True or str(updates["setup_complete"]).strip().lower() == "true":
+                env_updates["SETUP_COMPLETE"] = "true"
+            elif updates["setup_complete"] is False or str(updates["setup_complete"]).strip().lower() == "false":
+                env_updates["SETUP_COMPLETE"] = "false"
 
         api_key = str(updates.get("api_key", "")).strip()
         if api_key:
@@ -405,8 +469,8 @@ async def run_server(host: str = "0.0.0.0", port: int = 8765, web_port: int = 80
     relay = RelayServer()
     web_srv = await start_web_dashboard(relay, host, web_port)
     async with web_srv, serve(relay.handle_client, host, port):
-        logger.info("WannaBeVector WebSocket relay on ws://%s:%d", host, port)
-        logger.info("WannaBeVector Web Dashboard on http://%s:%d", host, web_port)
+        logger.info("Grace WebSocket relay on ws://%s:%d", host, port)
+        logger.info("Grace Companion Dashboard on http://%s:%d", host, web_port)
         await asyncio.Future()
 
 
