@@ -122,6 +122,8 @@ class RelayServer:
         self.active_websocket: ServerConnection | None = None
         self.active_music: MusicController | None = None
         self.last_stat: dict[str, Any] | None = None
+        self.last_perf: dict[str, Any] = {}
+        self.perf_history: list[dict[str, Any]] = []
         self.recent_events: list[dict[str, Any]] = []
         self.current_mood: str = "neutral"
         self.current_eye_color: str = "#00E5FF"
@@ -139,6 +141,8 @@ class RelayServer:
             "connected": self.active_websocket is not None,
             "provider": resolve_provider_name(self._provider_name),
             "last_stat": self.last_stat,
+            "perf": self.last_perf,
+            "perf_history": list(self.perf_history),
             "recent_events": list(self.recent_events),
             "current_mood": self.current_mood,
             "current_eye_color": self.current_eye_color,
@@ -382,6 +386,17 @@ class RelayServer:
         t = data.get("t")
         if t == "stat":
             self.last_stat = data
+        elif t == "perf":
+            self.last_perf = data
+            htot = max(1, int(data.get("heap_total", 1) or 1))
+            hused = int(data.get("heap_used", 0) or 0)
+            self.perf_history.append({
+                "cpu": int(data.get("cpu_pct", 0) or 0),
+                "ram": round((hused / htot) * 100),
+                "temp": float(data.get("temp_c", 0) or 0),
+            })
+            if len(self.perf_history) > 30:
+                self.perf_history = self.perf_history[-30:]
         elif t == "evt":
             self.recent_events.append(data)
             if len(self.recent_events) > 20:

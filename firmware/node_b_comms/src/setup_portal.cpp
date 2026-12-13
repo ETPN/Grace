@@ -3,6 +3,7 @@
 #include "uart_bridge.h"
 #include "ws_client.h"
 #include "direct_ai.h"
+#include "sys_perf.h"
 
 #include <WiFi.h>
 #include <WebServer.h>
@@ -269,6 +270,10 @@ summary{cursor:pointer;font-size:12px;color:var(--m)}
       <button onclick="showOnScreen()" title="Show text under Grace's eyes">Display</button>
     </div>
     <div id="chat-out" class="msg"></div>
+    <details id="perf-box" ontoggle="if(this.open)loadPerf()">
+      <summary>System Performance (CPU / RAM / Temp)</summary>
+      <div id="perf-grid" class="sub" style="display:grid;gap:6px;margin-top:8px">Loading telemetry...</div>
+    </details>
   </div>
 </div>
 <script>
@@ -591,7 +596,21 @@ async function loadStatus(){
     return s;
   }catch(e){return null;}
 }
-(async()=>{const c=await loadCfg();const s=await loadStatus();setView(!c.wifi_ssid||(s&&s.ap_mode));setInterval(loadStatus,3000);})();
+async function loadPerf(){
+  const box=document.getElementById("perf-box"),grid=document.getElementById("perf-grid");
+  if(!box||!box.open||!grid)return;
+  try{
+    const p=await (await fetch("/api/perf")).json();
+    const hp=p.heap_total?Math.round(p.heap_used*100/p.heap_total):0;
+    const pp=p.psram_total?Math.round(p.psram_used*100/p.psram_total):0;
+    const tf=(p.temp_c*9/5+32).toFixed(1);
+    grid.innerHTML=`<div><strong>${p.chip}</strong> &middot; ${p.cpu_mhz} MHz &middot; Tasks: ${p.tasks} &middot; FPS: ${p.fps}</div>`+
+      `<div>CPU: <strong>${p.cpu_pct}%</strong> (C0 ${p.core0_pct}% / C1 ${p.core1_pct}%) &middot; Temp: <strong>${p.temp_c}&deg;C</strong> (${tf}&deg;F)</div>`+
+      `<div>RAM: <strong>${Math.round(p.heap_used/1024)}/${Math.round(p.heap_total/1024)} KB</strong> (${hp}%) &middot; PSRAM: <strong>${(p.psram_used/1048576).toFixed(1)}/${(p.psram_total/1048576).toFixed(1)} MB</strong> (${pp}%)</div>`+
+      `<div>Wi-Fi: ${p.wifi_rssi} dBm &middot; Uptime: ${p.uptime_s}s</div>`;
+  }catch(e){}
+}
+(async()=>{const c=await loadCfg();const s=await loadStatus();setView(!c.wifi_ssid||(s&&s.ap_mode));setInterval(loadStatus,3000);setInterval(loadPerf,3000);})();
 </script>
 </body>
 </html>)rawliteral";
@@ -703,6 +722,11 @@ void handle_get_status() {
     String out;
     serializeJson(doc, out);
     server.send(200, "application/json", out);
+}
+
+void handle_get_perf() {
+    server.sendHeader("Access-Control-Allow-Origin", "*");
+    server.send(200, "application/json", sys_perf_json());
 }
 
 void handle_face() {
@@ -817,6 +841,7 @@ void setup_portal_init() {
     server.on("/api/scan", HTTP_GET, handle_scan);
     server.on("/api/config", HTTP_GET, handle_get_config);
     server.on("/api/status", HTTP_GET, handle_get_status);
+    server.on("/api/perf", HTTP_GET, handle_get_perf);
     server.on("/api/face", HTTP_POST, handle_face);
     server.on("/api/chat", HTTP_POST, handle_chat);
     server.on("/api/say", HTTP_POST, handle_say);

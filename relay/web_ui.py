@@ -120,6 +120,16 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     }
     details { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: #0d131a; }
     summary { cursor: pointer; font-size: 12px; color: var(--muted); font-weight: 600; }
+    .perf-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    @media (max-width: 500px) { .perf-grid { grid-template-columns: 1fr; } }
+    .perf-card {
+      background: #0b1016; border: 1px solid var(--border); border-radius: 10px;
+      padding: 10px 12px; display: grid; gap: 6px;
+    }
+    .perf-val { font-size: 18px; font-weight: 700; color: var(--fg); }
+    .pbar { width: 100%; height: 6px; border-radius: 999px; background: #1a2430; overflow: hidden; }
+    .pbar > span { display: block; height: 100%; border-radius: 999px; background: var(--accent); transition: width 0.3s; }
+    .spark { width: 100%; height: 28px; display: block; }
     .msg { font-size: 12px; color: var(--accent); min-height: 16px; }
     .hidden { display: none !important; }
   </style>
@@ -397,13 +407,60 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <div class="msg" id="ww-msg"></div>
       </section>
 
-      <details>
+      <details id="adv-details" ontoggle="if(this.open)pollDirectPerf()">
         <summary>Advanced &amp; Diagnostics</summary>
-        <div style="display:grid;gap:10px;margin-top:10px">
+        <div style="display:grid;gap:12px;margin-top:10px">
           <div class="between">
             <span class="sub" id="b-prov">AI: —</span>
             <button onclick="sendCmd({op:'stop'})">Emergency Stop Treads</button>
           </div>
+
+          <div id="perf-panel" style="display:grid;gap:10px;border-top:1px solid var(--border);padding-top:10px">
+            <div class="between">
+              <strong style="font-size:13px">ESP32 Performance (Task Manager)</strong>
+              <span class="row" style="gap:6px">
+                <span class="badge" id="perf-chip">—</span>
+                <span class="badge" id="perf-src">Offline</span>
+              </span>
+            </div>
+            <div class="row">
+              <input id="perf-ip" type="text" placeholder="Grace IP for Direct-Cloud mode (e.g. 192.168.10.18)" style="flex:1;min-width:170px" />
+              <button onclick="savePerfIp()">Connect</button>
+            </div>
+            <div class="perf-grid">
+              <div class="perf-card">
+                <div class="between"><span class="sub">CPU</span><span class="sub" id="perf-cores">C0 — / C1 —</span></div>
+                <div class="between"><span class="perf-val" id="perf-cpu">—%</span><span class="sub" id="perf-fps">FPS: —</span></div>
+                <div class="pbar"><span id="perf-cpu-bar" style="width:0%"></span></div>
+                <svg class="spark" viewBox="0 0 120 28" preserveAspectRatio="none"><polyline id="spark-cpu" fill="none" stroke="#00e5ff" stroke-width="1.8" points=""/></svg>
+              </div>
+              <div class="perf-card">
+                <div class="between"><span class="sub">RAM (SRAM)</span><span class="sub" id="perf-ram-min">Min Free: —</span></div>
+                <div class="perf-val" id="perf-ram">—</div>
+                <div class="pbar"><span id="perf-ram-bar" style="width:0%;background:var(--ok)"></span></div>
+                <span class="sub" id="perf-ram-pct">—% used</span>
+              </div>
+              <div class="perf-card">
+                <div class="between"><span class="sub">PSRAM</span><span class="sub" id="perf-psram-pct">—%</span></div>
+                <div class="perf-val" id="perf-psram">—</div>
+                <div class="pbar"><span id="perf-psram-bar" style="width:0%;background:#a855f7"></span></div>
+                <span class="sub">Octal PSRAM</span>
+              </div>
+              <div class="perf-card">
+                <div class="between"><span class="sub">Chip Temp</span><span class="sub" id="perf-temp-f">— &deg;F</span></div>
+                <div class="perf-val" id="perf-temp">— &deg;C</span>
+                <div class="pbar"><span id="perf-temp-bar" style="width:0%;background:var(--ok)"></span></div>
+                <svg class="spark" viewBox="0 0 120 28" preserveAspectRatio="none"><polyline id="spark-temp" fill="none" stroke="#f59e0b" stroke-width="1.8" points=""/></svg>
+              </div>
+            </div>
+            <div class="between sub" id="perf-meta">
+              <span id="perf-flash">Flash: —</span>
+              <span id="perf-rssi">Wi-Fi: —</span>
+              <span id="perf-tasks">Tasks: —</span>
+              <span id="perf-up">Uptime: —</span>
+            </div>
+          </div>
+
           <div class="log" id="evt-log">Waiting for Node B telemetry...</div>
         </div>
       </details>
@@ -797,14 +854,116 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           document.getElementById("evt-log").textContent =
             s.recent_events.slice().reverse().map(e => JSON.stringify(e)).join("\n");
         }
+        if (s.perf && s.perf.t === "perf") {
+          renderPerf(s.perf, s.perf_history || [], "WebSocket Live");
+        }
       } catch (e) {}
     }
 
+    const directPerfHist = [];
+    function drawSpark(id, vals, minV, maxV) {
+      const el = document.getElementById(id);
+      if (!el || !vals.length) return;
+      const n = vals.length;
+      const span = Math.max(1, maxV - minV);
+      const pts = vals.map((v, i) => {
+        const x = n === 1 ? 120 : (i / (n - 1)) * 120;
+        const y = 26 - Math.max(0, Math.min(1, (v - minV) / span)) * 24;
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      });
+      el.setAttribute("points", pts.join(" "));
+    }
+
+    function fmtUptime(sec) {
+      sec = Math.max(0, Math.floor(Number(sec || 0)));
+      const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+      return h > 0 ? `${h}h ${m}m` : (m > 0 ? `${m}m ${s}s` : `${s}s`);
+    }
+
+    function renderPerf(p, hist, srcLabel) {
+      document.getElementById("perf-chip").textContent = `${p.chip || "ESP32"} · ${p.cpu_mhz || 240} MHz`;
+      document.getElementById("perf-src").textContent = srcLabel;
+
+      const cpu = Number(p.cpu_pct || 0);
+      document.getElementById("perf-cpu").textContent = `${cpu}%`;
+      document.getElementById("perf-cores").textContent = `C0 ${p.core0_pct ?? 0}% / C1 ${p.core1_pct ?? 0}%`;
+      document.getElementById("perf-fps").textContent = `FPS: ${p.fps ?? 0}`;
+      const cpuBar = document.getElementById("perf-cpu-bar");
+      cpuBar.style.width = `${Math.min(100, cpu)}%`;
+      cpuBar.style.background = cpu >= 85 ? "#ef4444" : cpu >= 60 ? "var(--warn)" : "var(--accent)";
+
+      const hTot = Math.max(1, Number(p.heap_total || 1)), hUsed = Number(p.heap_used || 0);
+      const hPct = Math.round((hUsed / hTot) * 100);
+      document.getElementById("perf-ram").textContent = `${Math.round(hUsed / 1024)} / ${Math.round(hTot / 1024)} KB`;
+      document.getElementById("perf-ram-pct").textContent = `${hPct}% used`;
+      document.getElementById("perf-ram-min").textContent = `Min Free: ${Math.round(Number(p.heap_min_free || 0) / 1024)} KB`;
+      const ramBar = document.getElementById("perf-ram-bar");
+      ramBar.style.width = `${Math.min(100, hPct)}%`;
+      ramBar.style.background = hPct >= 85 ? "#ef4444" : hPct >= 70 ? "var(--warn)" : "var(--ok)";
+
+      const pTot = Number(p.psram_total || 0), pUsed = Number(p.psram_used || 0);
+      const pPct = pTot > 0 ? Math.round((pUsed / pTot) * 100) : 0;
+      document.getElementById("perf-psram").textContent = pTot > 0
+        ? `${(pUsed / 1048576).toFixed(2)} / ${(pTot / 1048576).toFixed(1)} MB`
+        : "None";
+      document.getElementById("perf-psram-pct").textContent = `${pPct}%`;
+      document.getElementById("perf-psram-bar").style.width = `${Math.min(100, pPct)}%`;
+
+      const tc = Number(p.temp_c || 0), tf = (tc * 9 / 5 + 32).toFixed(1);
+      document.getElementById("perf-temp").textContent = `${tc.toFixed(1)} °C`;
+      document.getElementById("perf-temp-f").textContent = `${tf} °F`;
+      const tBar = document.getElementById("perf-temp-bar");
+      tBar.style.width = `${Math.max(5, Math.min(100, ((tc - 20) / 70) * 100))}%`;
+      tBar.style.background = tc >= 72 ? "#ef4444" : tc >= 55 ? "var(--warn)" : "var(--ok)";
+
+      const fTot = Number(p.flash_total || 0), fUsed = Number(p.flash_used || 0);
+      document.getElementById("perf-flash").textContent = fTot > 0
+        ? `Flash: ${(fUsed / 1048576).toFixed(1)}/${(fTot / 1048576).toFixed(1)} MB`
+        : "Flash: —";
+      document.getElementById("perf-rssi").textContent = `Wi-Fi: ${p.wifi_rssi || 0} dBm`;
+      document.getElementById("perf-tasks").textContent = `Tasks: ${p.tasks ?? "—"}`;
+      document.getElementById("perf-up").textContent = `Uptime: ${fmtUptime(p.uptime_s)}`;
+
+      drawSpark("spark-cpu", hist.map(x => Number(x.cpu || 0)), 0, 100);
+      drawSpark("spark-temp", hist.map(x => Number(x.temp || 0)), 20, 85);
+    }
+
+    function savePerfIp() {
+      const ip = document.getElementById("perf-ip").value.trim();
+      localStorage.setItem("grace_perf_ip", ip);
+      pollDirectPerf();
+    }
+
+    async function pollDirectPerf() {
+      const adv = document.getElementById("adv-details");
+      if (!adv || !adv.open) return;
+      if (document.getElementById("perf-src").textContent === "WebSocket Live") return;
+      const ip = (document.getElementById("perf-ip").value || "").trim();
+      if (!ip) return;
+      try {
+        const ac = new AbortController();
+        const t = setTimeout(() => ac.abort(), 1800);
+        const r = await fetch(`http://${ip}/api/perf`, { signal: ac.signal });
+        clearTimeout(t);
+        const p = await r.json();
+        if (p && p.t === "perf") {
+          directPerfHist.push({ cpu: p.cpu_pct || 0, temp: p.temp_c || 0 });
+          if (directPerfHist.length > 30) directPerfHist.shift();
+          renderPerf(p, directPerfHist, "Direct LAN");
+        }
+      } catch (e) {
+        document.getElementById("perf-src").textContent = "Unreachable";
+      }
+    }
+
     (async function init() {
+      const savedIp = localStorage.getItem("grace_perf_ip") || "";
+      if (savedIp) document.getElementById("perf-ip").value = savedIp;
       const c = await loadConfig();
       await refreshStatus();
       showView(!c.setup_complete);
       setInterval(refreshStatus, 2500);
+      setInterval(pollDirectPerf, 2000);
     })();
   </script>
 </body>

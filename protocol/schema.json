@@ -36,7 +36,8 @@
     { "$ref": "#/$defs/evt_picked_up" },
     { "$ref": "#/$defs/evt_petted" },
     { "$ref": "#/$defs/evt_obstacle" },
-    { "$ref": "#/$defs/stat_heartbeat" }
+    { "$ref": "#/$defs/stat_heartbeat" },
+    { "$ref": "#/$defs/sys_perf" }
   ],
   "$defs": {
     "mood_enum": {
@@ -203,6 +204,31 @@
         "mode": { "type": "string", "enum": ["SAFETY", "ONLINE", "OFFLINE"] },
         "head": { "type": "integer" },
         "lift": { "type": "integer" }
+      },
+      "additionalProperties": false
+    },
+    "sys_perf": {
+      "type": "object",
+      "required": ["t", "chip", "cpu_mhz", "cpu_pct", "temp_c", "heap_used", "heap_total", "uptime_s"],
+      "properties": {
+        "t": { "const": "perf" },
+        "chip": { "type": "string" },
+        "cpu_mhz": { "type": "integer", "minimum": 1 },
+        "cpu_pct": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "core0_pct": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "core1_pct": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "temp_c": { "type": "number" },
+        "heap_used": { "type": "integer", "minimum": 0 },
+        "heap_total": { "type": "integer", "minimum": 0 },
+        "heap_min_free": { "type": "integer", "minimum": 0 },
+        "psram_used": { "type": "integer", "minimum": 0 },
+        "psram_total": { "type": "integer", "minimum": 0 },
+        "flash_used": { "type": "integer", "minimum": 0 },
+        "flash_total": { "type": "integer", "minimum": 0 },
+        "wifi_rssi": { "type": "integer" },
+        "tasks": { "type": "integer", "minimum": 0 },
+        "uptime_s": { "type": "integer", "minimum": 0 },
+        "fps": { "type": "integer", "minimum": 0 }
       },
       "additionalProperties": false
     }

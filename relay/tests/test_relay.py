@@ -881,3 +881,67 @@ async def test_web_dashboard_browser_music_connect(tmp_path: Path, monkeypatch: 
     finally:
         server.close()
         await server.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_perf_telemetry_recorded_and_exposed_in_status() -> None:
+    schema = json.loads((ROOT_DIR / "protocol" / "schema.json").read_text(encoding="utf-8"))
+    assert {"$ref": "#/$defs/sys_perf"} in schema["oneOf"]
+    assert "sys_perf" in schema["$defs"]
+
+    @asynccontextmanager
+    async def idle_factory():
+        class IdleSession:
+            async def send_audio(self, _p: bytes) -> None:
+                return None
+
+            async def send_jpeg(self, _j: bytes) -> None:
+                return None
+
+            async def send_event(self, _e: dict[str, Any]) -> None:
+                return None
+
+            async def send_tool_response(self, _id: str, _n: str, _r: dict[str, Any]) -> None:
+                return None
+
+            async def receive_events(self):
+                await asyncio.sleep(0.5)
+                if False:
+                    yield None
+
+        yield IdleSession()
+
+    relay = RelayServer(session_factory=idle_factory)
+    async with serve(relay.handle_client, "127.0.0.1", 0) as ws_server:
+        port = ws_server.sockets[0].getsockname()[1]
+        async with websockets.connect(f"ws://127.0.0.1:{port}", proxy=None) as client:
+            perf_pkt = {
+                "t": "perf",
+                "chip": "ESP32-S3",
+                "cpu_mhz": 240,
+                "cpu_pct": 28,
+                "core0_pct": 22,
+                "core1_pct": 34,
+                "temp_c": 44.5,
+                "heap_used": 120000,
+                "heap_total": 327680,
+                "heap_min_free": 180000,
+                "psram_used": 1048576,
+                "psram_total": 8388608,
+                "flash_used": 1270000,
+                "flash_total": 6553600,
+                "wifi_rssi": -52,
+                "tasks": 14,
+                "uptime_s": 95,
+                "fps": 60,
+            }
+            await client.send(json.dumps(perf_pkt))
+            await asyncio.sleep(0.1)
+
+    status = relay.get_status()
+    assert status["perf"]["chip"] == "ESP32-S3"
+    assert status["perf"]["cpu_pct"] == 28
+    assert status["perf"]["temp_c"] == 44.5
+    assert len(status["perf_history"]) == 1
+    assert status["perf_history"][0]["cpu"] == 28
+    assert status["perf_history"][0]["temp"] == 44.5

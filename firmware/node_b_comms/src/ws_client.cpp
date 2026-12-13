@@ -2,6 +2,7 @@
 #include "config.h"
 #include "audio_i2s.h"
 #include "uart_bridge.h"
+#include "sys_perf.h"
 
 #include <WiFi.h>
 #include <WebSocketsClient.h>
@@ -12,6 +13,7 @@ WebSocketsClient ws;
 volatile bool ws_enabled = false;
 volatile bool ws_connected = false;
 uint32_t last_net_hb_ms = 0;
+uint32_t last_perf_ms = 0;
 
 uint8_t tx_pcm_buf[1 + MIC_CHUNK_SAMPLES * sizeof(int16_t)];
 
@@ -65,6 +67,10 @@ void ws_client_loop() {
     if (ws_connected && (now - last_net_hb_ms >= NET_HEARTBEAT_MS)) {
         last_net_hb_ms = now;
         ws_send_net_status(true);
+    }
+    if (ws_connected && (now - last_perf_ms >= 2000U)) {
+        last_perf_ms = now;
+        ws_send_text_line(sys_perf_json().c_str());
     }
 }
 

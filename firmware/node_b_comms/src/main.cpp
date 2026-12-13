@@ -8,6 +8,7 @@
 #include "setup_portal.h"
 #include "direct_ai.h"
 #include "local_eyes.h"
+#include "sys_perf.h"
 #include "ws_client.h"
 
 namespace {
@@ -103,6 +104,7 @@ void setup() {
     Serial.println("[Grace] Local eyes ready");
 #endif
     setup_portal_init();
+    sys_perf_init();
     Serial.printf("[Grace] Portal ready (STA=%d, IP=%s)\n",
                   setup_portal_sta_connected() ? 1 : 0,
                   setup_portal_sta_connected() ? WiFi.localIP().toString().c_str() : WiFi.softAPIP().toString().c_str());
@@ -135,5 +137,6 @@ void loop() {
     setup_portal_loop();
     ws_client_loop();
     direct_ai_loop();
+    sys_perf_loop();
     vTaskDelay(pdMS_TO_TICKS(5));
 }

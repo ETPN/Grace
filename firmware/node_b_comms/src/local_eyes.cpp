@@ -84,6 +84,9 @@ char pending_caption[224] = "";
 volatile bool caption_dirty = false;
 volatile uint32_t caption_expire_ms = 0;
 float caption_lift = 0.0f;
+volatile uint16_t current_fps = 0;
+uint16_t fps_frames = 0;
+uint32_t fps_window_ms = 0;
 uint32_t applied_color_hex = DEFAULT_EYE_HEX;
 volatile uint32_t mood_trigger_seq = 0;
 uint32_t last_chirp_seq = 0;
@@ -1085,6 +1088,19 @@ void local_eyes_update() {
 
     lv_timer_handler();
     update_leds(display_mood, now);
+
+    fps_frames++;
+    if (fps_window_ms == 0) {
+        fps_window_ms = now;
+    } else if (now - fps_window_ms >= 1000U) {
+        current_fps = fps_frames;
+        fps_frames = 0;
+        fps_window_ms = now;
+    }
+}
+
+uint16_t local_eyes_get_fps() {
+    return current_fps;
 }
 
 #else
@@ -1095,5 +1111,6 @@ void local_eyes_set_mood(const char*, uint32_t) {}
 void local_eyes_set_color_hex(const char*) {}
 void local_eyes_show_text(const char*, uint32_t) {}
 void local_eyes_handle_json(const char*, size_t) {}
+uint16_t local_eyes_get_fps() { return 0; }
 
 #endif
