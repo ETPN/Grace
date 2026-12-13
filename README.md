@@ -2,6 +2,14 @@
 
 Dual ESP32-S3 N16R8 Vector-style desktop robot with LVGL procedural eyes, hardware cliff/pickup reflexes, OV2640 vision, I2S audio, and a pluggable multi-provider AI WebSocket relay.
 
+## Hardware BOM (Exact Parts Used)
+
+| Role | Exact Part | Link |
+|---|---|---|
+| **Node A** *(default)* | AITRIP ESP-WROOM-32 (30-pin Classic ESP32, 3-pack) | https://www.amazon.com/dp/B08D5ZD528 |
+| **Node B** *(and alternate Node A)* | Lonely Binary ESP32-S3 N16R8 Gold Edition (16MB Flash, 8MB PSRAM + breakout) | https://www.amazon.com/dp/B0FNQVZJ6D |
+| **Eyes Display** *(single round screen)* | Teyleten Robot 1.28" 240x240 Round IPS TFT (`GC9A01`, 3-pack) | https://www.amazon.com/dp/B0B7TFRNN1 |
+
 ## Architecture
 
 - **`firmware/node_a_body/` (Node A — Body & Reflexes, Wi-Fi OFF):**

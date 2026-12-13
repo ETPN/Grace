@@ -11,6 +11,11 @@ Build a complete, public-safe, compile-verified dual ESP32-S3 N16R8 Vector-style
 2. **Protocol + Relay First, Firmware After Unboxing:** Faster initial setup, but leaves firmware unbuilt and unverified until hardware arrives.
 3. **Node A Eyes & Safety Bench-Test First:** Quickest visible screen test, but defers Node B and Gemini Live relay integration.
 
+## Hardware BOM (Exact Parts Used)
+- **Node A (default):** AITRIP ESP-WROOM-32 (30-pin, 3-pack) — https://www.amazon.com/dp/B08D5ZD528
+- **Node B (and alternate Node A):** Lonely Binary ESP32-S3 N16R8 Gold Edition (16MB Flash, 8MB PSRAM + breakout) — https://www.amazon.com/dp/B0FNQVZJ6D
+- **Eyes Display (single round screen for both eyes):** Teyleten Robot 1.28" 240x240 Round IPS TFT (`GC9A01`, 3-pack) — https://www.amazon.com/dp/B0B7TFRNN1
+
 ## Hardware Defaults & Flexibility
 All hardware-specific parameters are isolated so they can be changed at any time:
 - Display: `Teyleten 1.28" 240x240 Round IPS (GC9A01)` (`firmware/node_a_body/platformio.ini` & `src/config.h`).
