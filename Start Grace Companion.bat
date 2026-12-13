@@ -13,8 +13,9 @@ if exist "%SCRIPT_DIR%\relay\server.py" (
 
 if not exist "%APP_DIR%\relay\server.py" (
     echo ========================================================
-    echo   First-Time Setup: Downloading Grace Companion...
+    echo   First-Time Setup: Grace Companion
     echo ========================================================
+    echo [###.........] 25%%  Downloading Grace Companion from GitHub...
     if not exist "%APP_DIR%" mkdir "%APP_DIR%"
     powershell -NoProfile -ExecutionPolicy Bypass -Command "$zip = Join-Path $env:TEMP 'grace_companion.zip'; $tmp = Join-Path $env:TEMP 'grace_companion_extract'; if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }; Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/ETPN/WannaBeVector/archive/refs/heads/main.zip' -OutFile $zip; Expand-Archive -Path $zip -DestinationPath $tmp -Force; $src = Join-Path $tmp 'WannaBeVector-main\relay'; $dst = Join-Path $env:LOCALAPPDATA 'GraceCompanion\relay'; if (-not (Test-Path $dst)) { New-Item -ItemType Directory -Path $dst -Force | Out-Null }; Copy-Item -Path (Join-Path $src '*') -Destination $dst -Recurse -Force; Remove-Item $zip -Force -ErrorAction SilentlyContinue; Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue"
     if not exist "%APP_DIR%\relay\server.py" (
@@ -54,7 +55,7 @@ if "%PY_CMD%"=="" (
 )
 
 if not exist "%APP_DIR%\.venv\Scripts\python.exe" (
-    echo Creating local Python environment...
+    echo [######......] 50%%  Creating local Python environment...
     %PY_CMD% -m venv "%APP_DIR%\.venv"
     if errorlevel 1 (
         echo [ERROR] Failed to create virtual environment in "%APP_DIR%\.venv".
@@ -64,9 +65,8 @@ if not exist "%APP_DIR%\.venv\Scripts\python.exe" (
 )
 
 if not exist "%APP_DIR%\.venv\.grace_deps_ok" (
-    echo Installing Grace Companion packages ^(one-time setup^)...
-    "%APP_DIR%\.venv\Scripts\python.exe" -m pip install -q --upgrade pip
-    "%APP_DIR%\.venv\Scripts\pip.exe" install -q -r "%APP_DIR%\relay\requirements.txt"
+    echo [#########...] 75%%  Installing packages ^(one-time setup^)...
+    "%APP_DIR%\.venv\Scripts\python.exe" -m pip install --disable-pip-version-check --progress-bar on -r "%APP_DIR%\relay\requirements.txt"
     if errorlevel 1 (
         echo [ERROR] Failed to install dependencies. Check your internet connection and try again.
         pause
@@ -101,6 +101,8 @@ echo   Spotify, or live voice.
 echo ========================================================
 echo.
 
+echo [############] 100%% Starting Grace Companion Hub...
+echo.
 cd /d "%APP_DIR%"
 start "" /b powershell -NoProfile -Command "Start-Sleep 2; Start-Process 'http://localhost:8080'"
 "%APP_DIR%\.venv\Scripts\python.exe" "%APP_DIR%\relay\server.py"
