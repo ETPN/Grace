@@ -1,4 +1,5 @@
 #include "sys_perf.h"
+#include "grace_power.h"
 #include "local_eyes.h"
 
 #include <WiFi.h>
@@ -37,6 +38,11 @@ void sys_perf_init() {
     }
     cached_temp_c = temperatureRead();
     last_sample_ms = millis();
+}
+
+void sys_perf_reset_cpu_peak() {
+    peak_idle[0] = 1000;
+    peak_idle[1] = 1000;
 }
 
 void sys_perf_loop() {
@@ -99,6 +105,15 @@ String sys_perf_json() {
     doc["tasks"]         = static_cast<uint32_t>(uxTaskGetNumberOfTasks());
     doc["uptime_s"]      = millis() / 1000UL;
     doc["fps"]           = local_eyes_get_fps();
+    doc["spi_mhz"]       = local_eyes_get_spi_mhz();
+    doc["power_profile"] = grace_power_get_profile();
+    doc["effective_profile"] = grace_power_get_effective_profile();
+    doc["auto_battery_saver"] = grace_power_get_auto_saver();
+    doc["auto_saver_active"]  = grace_power_is_auto_saver_active();
+    doc["battery_pct"]   = grace_power_get_battery_pct();
+    doc["backlight_pct"] = local_eyes_get_backlight_pct();
+    doc["wifi_tx_dbm"]   = grace_power_get_wifi_tx_dbm();
+    doc["wifi_sleep"]    = grace_power_get_wifi_sleep();
 
     String out;
     serializeJson(doc, out);

@@ -58,6 +58,25 @@ enum class LocalMood : uint8_t {
 TFT_eSPI tft = TFT_eSPI();
 lv_disp_draw_buf_t draw_buf;
 lv_color_t buf1[DISP_W * 20];
+lv_disp_t* main_disp = nullptr;
+
+constexpr uint8_t BL_LEDC_CH = 0;
+volatile uint8_t target_bl_pct = 90;
+uint8_t applied_bl_pct = 100;
+volatile uint32_t target_frame_delay_ms = 16;
+uint32_t applied_frame_delay_ms = 16;
+volatile bool idle_sleepy_flag = false;
+
+#ifdef TFT_BL
+inline void write_bl_pwm(uint8_t pct) {
+    uint8_t p = pct > 100 ? 100 : pct;
+    uint32_t duty = (static_cast<uint32_t>(p) * 255U) / 100U;
+#if defined(TFT_BACKLIGHT_ON) && (TFT_BACKLIGHT_ON == LOW)
+    duty = 255U - duty;
+#endif
+    ledcWrite(BL_LEDC_CH, duty);
+}
+#endif
 
 Adafruit_NeoPixel strip(MOOD_LED_COUNT, PIN_FREE_2, NEO_GRB + NEO_KHZ800);
 #ifdef ONBOARD_RGB_LED_PIN
@@ -302,7 +321,7 @@ void disp_flush_cb(lv_disp_drv_t* disp, const lv_area_t* area, lv_color_t* color
     uint32_t h = static_cast<uint32_t>(area->y2 - area->y1 + 1);
     tft.startWrite();
     tft.setAddrWindow(area->x1, area->y1, w, h);
-    tft.pushColors(reinterpret_cast<uint16_t*>(&color_p->full), w * h, true);
+    tft.pushColors(reinterpret_cast<uint16_t*>(&color_p->full), w * h, false);
     tft.endWrite();
     lv_disp_flush_ready(disp);
 }
@@ -590,14 +609,16 @@ void local_eyes_init() {
 #endif
 
 #ifdef TFT_BL
-    pinMode(TFT_BL, OUTPUT);
-    digitalWrite(TFT_BL, HIGH);
+    ledcSetup(BL_LEDC_CH, 5000, 8);
+    ledcAttachPin(TFT_BL, BL_LEDC_CH);
+    applied_bl_pct = 100;
+    write_bl_pwm(applied_bl_pct);
 #endif
 
     tft.begin();
     tft.setRotation(LOCAL_TFT_ROTATION);
     tft.fillScreen(TFT_BLACK);
-    Serial.printf("[Grace] TFT %dx%d rot=%d\n", tft.width(), tft.height(), LOCAL_TFT_ROTATION);
+    Serial.printf("[Grace] TFT %dx%d rot=%d SPI=%dMHz\n", tft.width(), tft.height(), LOCAL_TFT_ROTATION, SPI_FREQUENCY / 1000000);
 
     lv_init();
     lv_disp_draw_buf_init(&draw_buf, buf1, nullptr, DISP_W * 20);
@@ -608,7 +629,7 @@ void local_eyes_init() {
     disp_drv.ver_res = DISP_H;
     disp_drv.flush_cb = disp_flush_cb;
     disp_drv.draw_buf = &draw_buf;
-    lv_disp_drv_register(&disp_drv);
+    main_disp = lv_disp_drv_register(&disp_drv);
 
     lv_obj_t* scr = lv_scr_act();
     lv_obj_set_style_bg_color(scr, lv_color_hex(BG_COLOR_HEX), 0);
@@ -991,6 +1012,7 @@ void local_eyes_update() {
     } else {
         idle_phase = IdlePhase::AWAKE;
     }
+    idle_sleepy_flag = (idle_phase == IdlePhase::SLEEPY || idle_phase == IdlePhase::DOZING);
 
     if (now >= next_saccade_ms) {
         if (display_mood == LocalMood::NEUTRAL && !is_bored) {
@@ -1168,6 +1190,21 @@ void local_eyes_update() {
     lv_timer_handler();
     update_leds(display_mood, now);
 
+    uint8_t tgt_bl = target_bl_pct;
+    if (applied_bl_pct != tgt_bl) {
+        int diff = static_cast<int>(tgt_bl) - static_cast<int>(applied_bl_pct);
+        int step = (diff > 4) ? 4 : ((diff < -4) ? -4 : diff);
+        applied_bl_pct = static_cast<uint8_t>(static_cast<int>(applied_bl_pct) + step);
+#ifdef TFT_BL
+        write_bl_pwm(applied_bl_pct);
+#endif
+    }
+    uint32_t tgt_fd = target_frame_delay_ms;
+    if (applied_frame_delay_ms != tgt_fd && main_disp && main_disp->refr_timer) {
+        applied_frame_delay_ms = tgt_fd;
+        lv_timer_set_period(main_disp->refr_timer, applied_frame_delay_ms);
+    }
+
     fps_frames++;
     if (fps_window_ms == 0) {
         fps_window_ms = now;
@@ -1182,6 +1219,32 @@ uint16_t local_eyes_get_fps() {
     return current_fps;
 }
 
+void local_eyes_set_backlight_pct(uint8_t pct) {
+    target_bl_pct = (pct > 100) ? 100 : pct;
+}
+
+uint8_t local_eyes_get_backlight_pct() {
+    return target_bl_pct;
+}
+
+bool local_eyes_is_idle_sleepy() {
+    return idle_sleepy_flag;
+}
+
+void local_eyes_set_frame_delay_ms(uint32_t ms) {
+    if (ms < 10U) ms = 10U;
+    if (ms > 100U) ms = 100U;
+    target_frame_delay_ms = ms;
+}
+
+uint32_t local_eyes_get_frame_delay_ms() {
+    return target_frame_delay_ms;
+}
+
+uint32_t local_eyes_get_spi_mhz() {
+    return SPI_FREQUENCY / 1000000U;
+}
+
 #else
 
 void local_eyes_init() {}
@@ -1191,5 +1254,11 @@ void local_eyes_set_color_hex(const char*) {}
 void local_eyes_show_text(const char*, uint32_t) {}
 void local_eyes_handle_json(const char*, size_t) {}
 uint16_t local_eyes_get_fps() { return 0; }
+void local_eyes_set_backlight_pct(uint8_t) {}
+uint8_t local_eyes_get_backlight_pct() { return 100; }
+bool local_eyes_is_idle_sleepy() { return false; }
+void local_eyes_set_frame_delay_ms(uint32_t) {}
+uint32_t local_eyes_get_frame_delay_ms() { return 16; }
+uint32_t local_eyes_get_spi_mhz() { return 0; }
 
 #endif

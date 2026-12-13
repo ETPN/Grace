@@ -9,6 +9,7 @@
 #include "direct_ai.h"
 #include "grace_cron.h"
 #include "grace_memory.h"
+#include "grace_power.h"
 #include "local_eyes.h"
 #include "sys_perf.h"
 #include "ws_client.h"
@@ -54,10 +55,23 @@ void task_local_eyes(void* param) {
     (void)param;
     for (;;) {
         local_eyes_update();
-        vTaskDelay(pdMS_TO_TICKS(16));
+        vTaskDelay(pdMS_TO_TICKS(local_eyes_get_frame_delay_ms()));
     }
 }
 #endif
+
+void task_net_loop(void* param) {
+    (void)param;
+    for (;;) {
+        setup_portal_loop();
+        ws_client_loop();
+        direct_ai_loop();
+        grace_cron_loop();
+        grace_power_loop();
+        sys_perf_loop();
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+}
 
 void task_uart_rx(void* param) {
     (void)param;
@@ -106,6 +120,7 @@ void setup() {
     Serial.println("[Grace] Local eyes ready");
 #endif
     setup_portal_init();
+    grace_power_init();
     sys_perf_init();
     grace_memory_init();
     grace_cron_init();
@@ -133,16 +148,12 @@ void setup() {
     xTaskCreatePinnedToCore(task_camera_tx, "task_camera_tx", 4096, nullptr, 2, nullptr, 1);
 #endif
 #if defined(LOCAL_EYES_ENABLED) && LOCAL_EYES_ENABLED
-    xTaskCreatePinnedToCore(task_local_eyes, "task_local_eyes", 6144, nullptr, 2, nullptr, 1);
+    xTaskCreatePinnedToCore(task_local_eyes, "task_local_eyes", 6144, nullptr, 3, nullptr, 1);
 #endif
     xTaskCreatePinnedToCore(task_uart_rx,   "task_uart_rx",   4096, nullptr, 3, nullptr, 0);
+    xTaskCreatePinnedToCore(task_net_loop,  "task_net_loop", 12288, nullptr, 1, nullptr, 0);
 }
 
 void loop() {
-    setup_portal_loop();
-    ws_client_loop();
-    direct_ai_loop();
-    grace_cron_loop();
-    sys_perf_loop();
-    vTaskDelay(pdMS_TO_TICKS(5));
+    vTaskDelay(pdMS_TO_TICKS(1000));
 }

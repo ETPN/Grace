@@ -5,6 +5,7 @@
 #include "direct_ai.h"
 #include "grace_cron.h"
 #include "grace_memory.h"
+#include "grace_power.h"
 #include "sys_perf.h"
 
 #include <WiFi.h>
@@ -273,8 +274,17 @@ summary{cursor:pointer;font-size:12px;color:var(--m)}
     </div>
     <div id="chat-out" class="msg"></div>
     <details id="perf-box" ontoggle="if(this.open)loadPerf()">
-      <summary>System Performance (CPU / RAM / Temp)</summary>
+      <summary>System Performance &amp; Power Tuning</summary>
       <div id="perf-grid" class="sub" style="display:grid;gap:6px;margin-top:8px">Loading telemetry...</div>
+      <div class="r" style="gap:6px;margin-top:8px">
+        <button id="pwr-performance" onclick="setPower('performance')">Performance</button>
+        <button id="pwr-balanced" onclick="setPower('balanced')">Balanced</button>
+        <button id="pwr-battery_saver" onclick="setPower('battery_saver')">Battery Saver</button>
+      </div>
+      <label class="sub" style="display:flex;align-items:center;gap:6px;margin-top:8px;cursor:pointer">
+        <input id="pwr-auto20" type="checkbox" onchange="setAuto20(this.checked)"/>
+        Auto Battery Saver at &le;20% battery
+      </label>
     </details>
     <details id="agent-box" ontoggle="if(this.open)loadAgent()">
       <summary>Memory &amp; Schedules (NVS / NTP Cron)</summary>
@@ -636,11 +646,25 @@ async function loadPerf(){
     const hp=p.heap_total?Math.round(p.heap_used*100/p.heap_total):0;
     const pp=p.psram_total?Math.round(p.psram_used*100/p.psram_total):0;
     const tf=(p.temp_c*9/5+32).toFixed(1);
-    grid.innerHTML=`<div><strong>${p.chip}</strong> &middot; ${p.cpu_mhz} MHz &middot; Tasks: ${p.tasks} &middot; FPS: ${p.fps}</div>`+
+    grid.innerHTML=`<div><strong>${p.chip}</strong> &middot; ${p.cpu_mhz} MHz &middot; Tasks: ${p.tasks} &middot; FPS: ${p.fps} (SPI: ${p.spi_mhz} MHz)</div>`+
       `<div>CPU: <strong>${p.cpu_pct}%</strong> (C0 ${p.core0_pct}% / C1 ${p.core1_pct}%) &middot; Temp: <strong>${p.temp_c}&deg;C</strong> (${tf}&deg;F)</div>`+
       `<div>RAM: <strong>${Math.round(p.heap_used/1024)}/${Math.round(p.heap_total/1024)} KB</strong> (${hp}%) &middot; PSRAM: <strong>${(p.psram_used/1048576).toFixed(1)}/${(p.psram_total/1048576).toFixed(1)} MB</strong> (${pp}%)</div>`+
-      `<div>Wi-Fi: ${p.wifi_rssi} dBm &middot; Uptime: ${p.uptime_s}s</div>`;
+      `<div>Power: <strong>${p.effective_profile||"balanced"}</strong>${p.auto_saver_active?" (Auto <=20%)":""} &middot; Backlight: ${p.backlight_pct}% &middot; Wi-Fi: ${p.wifi_rssi} dBm (${p.wifi_tx_dbm} dBm${p.wifi_sleep?", sleep":""}) &middot; Up: ${p.uptime_s}s</div>`;
+    ["performance","balanced","battery_saver"].forEach(m=>{
+      const b=document.getElementById("pwr-"+m);
+      if(b)b.className=(p.power_profile===m)?"p":"";
+    });
+    const cb=document.getElementById("pwr-auto20");
+    if(cb)cb.checked=!!p.auto_battery_saver;
   }catch(e){}
+}
+async function setPower(profile){
+  await fetch("/api/power",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({profile})});
+  loadPerf();
+}
+async function setAuto20(enabled){
+  await fetch("/api/power",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({auto_battery_saver:!!enabled})});
+  loadPerf();
 }
 async function loadAgent(){
   const box=document.getElementById("agent-box");
@@ -852,6 +876,33 @@ void handle_get_status() {
 void handle_get_perf() {
     send_cors();
     server.send(200, "application/json", sys_perf_json());
+}
+
+void handle_get_power() {
+    send_cors();
+    server.send(200, "application/json", grace_power_json());
+}
+
+void handle_post_power() {
+    send_cors();
+    JsonDocument doc;
+    if (deserializeJson(doc, server.arg("plain")) != DeserializationError::Ok) {
+        server.send(400, "application/json", "{\"error\":\"bad json\"}");
+        return;
+    }
+    bool ok = true;
+    if (!doc["profile"].isNull()) {
+        ok = grace_power_set_profile(doc["profile"].as<String>());
+    }
+    if (!doc["auto_battery_saver"].isNull()) {
+        grace_power_set_auto_saver(doc["auto_battery_saver"].as<bool>());
+    }
+    JsonDocument res;
+    res["ok"] = ok;
+    res["power"] = serialized(grace_power_json());
+    String out;
+    serializeJson(res, out);
+    server.send(ok ? 200 : 400, "application/json", out);
 }
 
 void handle_face() {
@@ -1068,6 +1119,9 @@ void setup_portal_init() {
     server.on("/api/status", HTTP_OPTIONS, handle_options);
     server.on("/api/perf", HTTP_GET, handle_get_perf);
     server.on("/api/perf", HTTP_OPTIONS, handle_options);
+    server.on("/api/power", HTTP_GET, handle_get_power);
+    server.on("/api/power", HTTP_POST, handle_post_power);
+    server.on("/api/power", HTTP_OPTIONS, handle_options);
     server.on("/api/memory", HTTP_GET, handle_get_memory);
     server.on("/api/memory", HTTP_POST, handle_post_memory);
     server.on("/api/memory", HTTP_OPTIONS, handle_options);
@@ -1113,6 +1167,7 @@ void setup_portal_update_node_a_stat(const char* line) {
     if (strcmp(doc["t"] | "", "stat") == 0) {
         last_vbat = doc["vbat"] | 0.0f;
         last_node_a_mode = doc["mode"] | "OFFLINE";
+        grace_power_update_vbat(last_vbat);
         if (last_vbat > 0.5f) {
             float cell_v = (last_vbat > 5.0f) ? (last_vbat * 0.5f) : last_vbat;
             static uint32_t last_hungry_ms = 0;
