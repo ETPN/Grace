@@ -45,6 +45,10 @@ void sys_perf_reset_cpu_peak() {
     peak_idle[1] = 1000;
 }
 
+float sys_perf_get_temp_c() {
+    return cached_temp_c;
+}
+
 void sys_perf_loop() {
     uint32_t now = millis();
     if (now - last_sample_ms < 1000U) {
@@ -114,6 +118,8 @@ String sys_perf_json() {
     doc["backlight_pct"] = local_eyes_get_backlight_pct();
     doc["wifi_tx_dbm"]   = grace_power_get_wifi_tx_dbm();
     doc["wifi_sleep"]    = grace_power_get_wifi_sleep();
+    doc["reading_speed"] = local_eyes_get_reading_speed();
+    doc["desk_clock"]    = local_eyes_get_desk_clock();
 
     String out;
     serializeJson(doc, out);

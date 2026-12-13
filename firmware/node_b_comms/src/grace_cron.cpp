@@ -149,6 +149,19 @@ String grace_cron_time_string() {
     return String(buf);
 }
 
+String grace_cron_short_time() {
+    if (!grace_cron_is_synced()) return "";
+    struct tm tm_info;
+    if (!getLocalTime(&tm_info, 0)) return "";
+    int h = tm_info.tm_hour;
+    const char* ampm = (h >= 12) ? "PM" : "AM";
+    int h12 = h % 12;
+    if (h12 == 0) h12 = 12;
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%d:%02d %s", h12, tm_info.tm_min, ampm);
+    return String(buf);
+}
+
 uint32_t grace_cron_add_timer(uint32_t delay_seconds, const String& message, const String& mood) {
     grace_cron_init();
     if (delay_seconds == 0 || delay_seconds > 86400UL) return 0;
@@ -196,6 +209,18 @@ bool grace_cron_delete(uint32_t id) {
         }
     }
     return false;
+}
+
+void grace_cron_clear_daily() {
+    grace_cron_init();
+    for (size_t i = 0; i < jobs.size();) {
+        if (jobs[i].is_daily) {
+            jobs.erase(jobs.begin() + static_cast<ptrdiff_t>(i));
+        } else {
+            ++i;
+        }
+    }
+    save_daily_jobs_to_nvs();
 }
 
 void grace_cron_loop() {

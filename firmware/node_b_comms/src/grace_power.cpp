@@ -12,10 +12,14 @@ namespace {
 constexpr const char* PWR_NS = "grace_pwr";
 constexpr const char* PWR_KEY_PROF = "prof";
 constexpr const char* PWR_KEY_AUTO20 = "auto20";
+constexpr const char* PWR_KEY_RSPD = "rspd";
+constexpr const char* PWR_KEY_DCLK = "dclk";
 
 String user_profile = "balanced";
 bool auto_saver_enabled = true;
 bool auto_saver_active = false;
+String reading_speed = "normal";
+bool desk_clock_enabled = true;
 int last_batt_pct = -1;
 float last_vbat_seen = 0.0f;
 
@@ -124,8 +128,15 @@ void grace_power_init() {
             user_profile = p;
         }
         auto_saver_enabled = prefs.getBool(PWR_KEY_AUTO20, true);
+        String rspd = prefs.getString(PWR_KEY_RSPD, "normal");
+        if (rspd == "slow" || rspd == "normal" || rspd == "fast") {
+            reading_speed = rspd;
+        }
+        desk_clock_enabled = prefs.getBool(PWR_KEY_DCLK, true);
         prefs.end();
     }
+    local_eyes_set_reading_speed(reading_speed.c_str());
+    local_eyes_set_desk_clock(desk_clock_enabled);
     apply_hardware_state(true);
     last_eval_ms = millis();
 }
@@ -191,6 +202,45 @@ void grace_power_update_vbat(float vbat) {
         auto_saver_active = false;
         apply_hardware_state(false);
     }
+}
+
+bool grace_power_set_reading_speed(const String& spd) {
+    if (!initialized) grace_power_init();
+    if (spd != "slow" && spd != "normal" && spd != "fast") {
+        return false;
+    }
+    reading_speed = spd;
+    local_eyes_set_reading_speed(reading_speed.c_str());
+    Preferences prefs;
+    if (prefs.begin(PWR_NS, false)) {
+        prefs.putString(PWR_KEY_RSPD, reading_speed);
+        prefs.end();
+    }
+    return true;
+}
+
+String grace_power_get_reading_speed() { return reading_speed; }
+
+void grace_power_set_desk_clock(bool enabled) {
+    if (!initialized) grace_power_init();
+    desk_clock_enabled = enabled;
+    local_eyes_set_desk_clock(desk_clock_enabled);
+    Preferences prefs;
+    if (prefs.begin(PWR_NS, false)) {
+        prefs.putBool(PWR_KEY_DCLK, desk_clock_enabled);
+        prefs.end();
+    }
+}
+
+bool grace_power_get_desk_clock() { return desk_clock_enabled; }
+
+String grace_display_json() {
+    JsonDocument doc;
+    doc["reading_speed"] = reading_speed;
+    doc["desk_clock"] = desk_clock_enabled;
+    String out;
+    serializeJson(doc, out);
+    return out;
 }
 
 String grace_power_get_profile() { return user_profile; }

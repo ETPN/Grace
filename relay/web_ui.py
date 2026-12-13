@@ -474,6 +474,55 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
             </div>
           </div>
 
+          <div id="grace-extras" style="display:grid;gap:10px;border-top:1px solid var(--border);padding-top:10px">
+            <div class="between">
+              <strong style="font-size:13px">Grace On-Device Controls (Power, Display, Memory &amp; Backup)</strong>
+              <button onclick="loadGraceExtras()">Sync</button>
+            </div>
+            <div class="row" style="gap:6px">
+              <span class="sub">Power:</span>
+              <button id="gpwr-performance" onclick="setGracePower('performance')">Performance</button>
+              <button id="gpwr-balanced" onclick="setGracePower('balanced')">Balanced</button>
+              <button id="gpwr-battery_saver" onclick="setGracePower('battery_saver')">Battery Saver</button>
+              <label class="sub" style="display:flex;align-items:center;gap:4px;cursor:pointer">
+                <input id="gpwr-auto20" type="checkbox" onchange="setGraceAuto20(this.checked)" /> Auto &le;20%
+              </label>
+            </div>
+            <div class="row" style="gap:6px">
+              <span class="sub">Subtitles:</span>
+              <button id="gspd-slow" onclick="setGraceReadSpd('slow')">Slow</button>
+              <button id="gspd-normal" onclick="setGraceReadSpd('normal')">Normal</button>
+              <button id="gspd-fast" onclick="setGraceReadSpd('fast')">Fast</button>
+              <label class="sub" style="display:flex;align-items:center;gap:4px;cursor:pointer">
+                <input id="gdclk-cb" type="checkbox" onchange="setGraceDeskClk(this.checked)" /> Desk Clock
+              </label>
+            </div>
+            <div class="row" style="gap:6px">
+              <input id="gmem-k" placeholder="Memory key" style="flex:1" />
+              <input id="gmem-v" placeholder="Memory value" style="flex:1" />
+              <button onclick="saveGraceMem()">Save</button>
+            </div>
+            <div id="gmem-list" class="sub">Connect Grace and tap Sync to view NVS memories.</div>
+            <div class="row" style="gap:6px">
+              <input id="gcron-sec" type="number" min="1" placeholder="Sec" style="width:70px" />
+              <input id="gcron-msg" placeholder="Timer reminder" style="flex:1" />
+              <button onclick="addGraceTimer()">+ Timer</button>
+            </div>
+            <div class="row" style="gap:6px">
+              <input id="gcron-hm" placeholder="HH:MM" style="width:70px" />
+              <input id="gcron-dmsg" placeholder="Daily reminder" style="flex:1" />
+              <button onclick="addGraceDaily()">+ Daily</button>
+            </div>
+            <div id="gcron-list" class="sub">No schedules loaded.</div>
+            <div class="row" style="gap:6px">
+              <button onclick="downloadGraceBackup()">Download Backup (.json)</button>
+              <input id="gbak-file" type="file" accept=".json" style="display:none" onchange="restoreGraceBackup(this)" />
+              <button onclick="document.getElementById('gbak-file').click()">Restore Backup</button>
+              <a id="g-ota-link" href="#" target="_blank" rel="noopener" style="color:var(--accent);font-size:12px">Open Grace OTA Page &#8599;</a>
+            </div>
+            <div id="gextra-msg" class="sub"></div>
+          </div>
+
           <div class="log" id="evt-log">Waiting for Node B telemetry...</div>
         </div>
       </details>
@@ -878,6 +927,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         if (s.pc_ip) document.getElementById("pc-ip").textContent = s.pc_ip;
         const gEl = document.getElementById("grace-ip");
         if (s.grace_ip && document.activeElement !== gEl && !gEl.value) gEl.value = s.grace_ip;
+        const otaLink = document.getElementById("g-ota-link");
+        if (otaLink && s.grace_ip) otaLink.href = "http://" + s.grace_ip + "/";
         document.getElementById("b-prov").textContent = "AI: " + s.provider;
         const st = s.last_stat || {};
         if (st.vbat !== undefined) {
@@ -984,6 +1035,86 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       drawSpark("spark-temp", hist.map(x => Number(x.temp || 0)), 20, 85);
     }
 
+    async function loadGraceExtras() {
+      const msg = document.getElementById("gextra-msg");
+      try {
+        const [pw, dp, mm, cr] = await Promise.all([
+          api("/api/grace/power"),
+          api("/api/grace/display"),
+          api("/api/grace/memory"),
+          api("/api/grace/cron")
+        ]);
+        if (pw.error) { msg.textContent = pw.error; return; }
+        msg.textContent = "";
+        ["performance", "balanced", "battery_saver"].forEach(m => {
+          const b = document.getElementById("gpwr-" + m);
+          if (b) b.className = (pw.profile === m) ? "active" : "";
+        });
+        const cb20 = document.getElementById("gpwr-auto20");
+        if (cb20) cb20.checked = !!pw.auto_battery_saver;
+        ["slow", "normal", "fast"].forEach(s => {
+          const b = document.getElementById("gspd-" + s);
+          if (b) b.className = (dp.reading_speed === s) ? "active" : "";
+        });
+        const dclk = document.getElementById("gdclk-cb");
+        if (dclk) dclk.checked = !!dp.desk_clock;
+        const mEl = document.getElementById("gmem-list");
+        const items = mm.memories || [];
+        mEl.innerHTML = items.length
+          ? items.map(x => `<div class="between"><span><b>${x.key}</b>: ${x.value}</span><button onclick="delGraceMem('${x.key}')">x</button></div>`).join("")
+          : "No memories saved on Grace.";
+        const cEl = document.getElementById("gcron-list");
+        const jobs = cr.jobs || [];
+        cEl.innerHTML = jobs.length
+          ? jobs.map(j => {
+              const when = j.kind === "daily" ? (String(j.hour).padStart(2,"0")+":"+String(j.minute).padStart(2,"0")+" daily") : (j.remaining_s+"s left");
+              return `<div class="between"><span>#${j.id} [${when}] ${j.message}</span><button onclick="delGraceCron(${j.id})">x</button></div>`;
+            }).join("")
+          : "No active timers or schedules.";
+      } catch (e) { if (msg) msg.textContent = "Could not sync with Grace."; }
+    }
+    async function setGracePower(profile) { await api("/api/grace/power", {profile}); loadGraceExtras(); }
+    async function setGraceAuto20(enabled) { await api("/api/grace/power", {auto_battery_saver: !!enabled}); loadGraceExtras(); }
+    async function setGraceReadSpd(reading_speed) { await api("/api/grace/display", {reading_speed}); loadGraceExtras(); }
+    async function setGraceDeskClk(desk_clock) { await api("/api/grace/display", {desk_clock: !!desk_clock}); loadGraceExtras(); }
+    async function saveGraceMem() {
+      const k = document.getElementById("gmem-k").value.trim(), v = document.getElementById("gmem-v").value.trim();
+      if (!k || !v) return;
+      await api("/api/grace/memory", {action: "set", key: k, value: v});
+      document.getElementById("gmem-k").value = ""; document.getElementById("gmem-v").value = "";
+      loadGraceExtras();
+    }
+    async function delGraceMem(key) { await api("/api/grace/memory", {action: "delete", key}); loadGraceExtras(); }
+    async function addGraceTimer() {
+      const delay_seconds = parseInt(document.getElementById("gcron-sec").value || "0", 10);
+      const message = document.getElementById("gcron-msg").value.trim();
+      if (!delay_seconds || !message) return;
+      await api("/api/grace/cron", {action: "timer", delay_seconds, message});
+      document.getElementById("gcron-msg").value = "";
+      loadGraceExtras();
+    }
+    async function addGraceDaily() {
+      const hm = (document.getElementById("gcron-hm").value || "").split(":");
+      const message = document.getElementById("gcron-dmsg").value.trim();
+      if (hm.length !== 2 || !message) return;
+      await api("/api/grace/cron", {action: "daily", hour: parseInt(hm[0], 10), minute: parseInt(hm[1], 10), message});
+      document.getElementById("gcron-dmsg").value = "";
+      loadGraceExtras();
+    }
+    async function delGraceCron(id) { await api("/api/grace/cron", {action: "delete", id}); loadGraceExtras(); }
+    async function downloadGraceBackup() {
+      const res = await api("/api/grace/backup");
+      if (res.error) { document.getElementById("gextra-msg").textContent = res.error; return; }
+      const blob = new Blob([JSON.stringify(res, null, 2)], {type: "application/json"});
+      const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "grace-backup.json"; a.click();
+    }
+    async function restoreGraceBackup(inp) {
+      const f = inp.files && inp.files[0]; if (!f) return;
+      const d = await api("/api/grace/backup", JSON.parse(await f.text()));
+      document.getElementById("gextra-msg").textContent = d.ok ? `Restored ${d.restored_memories||0} memories & ${d.restored_schedules||0} schedules!` : (d.error || "Restore failed.");
+      inp.value = ""; loadGraceExtras();
+    }
+
     (async function init() {
       const c = await loadConfig();
       await refreshStatus();
@@ -1061,6 +1192,15 @@ async def _handle_http_client(
             writer.write(_json_response(200, "OK", relay.get_masked_config()))
         elif method == "GET" and path == "/api/music/auth/status":
             writer.write(_json_response(200, "OK", relay.music_auth.get_status()))
+        elif method == "GET" and path in (
+            "/api/grace/memory",
+            "/api/grace/cron",
+            "/api/grace/power",
+            "/api/grace/display",
+            "/api/grace/backup",
+        ):
+            grace_path = path.replace("/api/grace/", "/api/", 1)
+            writer.write(_json_response(200, "OK", await relay.proxy_grace_api("GET", grace_path)))
         elif method == "GET" and path == "/api/music/auth/spotify/callback":
             code = (query_params.get("code") or [""])[0]
             state = (query_params.get("state") or [""])[0]
@@ -1082,6 +1222,11 @@ async def _handle_http_client(
             "/api/music",
             "/api/grace/connect",
             "/api/grace/discover",
+            "/api/grace/memory",
+            "/api/grace/cron",
+            "/api/grace/power",
+            "/api/grace/display",
+            "/api/grace/backup",
             "/api/music/auth/ytmusic/start",
             "/api/music/auth/ytmusic/poll",
             "/api/music/auth/ytmusic/disconnect",
@@ -1111,6 +1256,15 @@ async def _handle_http_client(
                 writer.write(_json_response(200, "OK", await relay.connect_grace(str(payload.get("host", "")))))
             elif path == "/api/grace/discover":
                 writer.write(_json_response(200, "OK", await relay.discover_grace()))
+            elif path in (
+                "/api/grace/memory",
+                "/api/grace/cron",
+                "/api/grace/power",
+                "/api/grace/display",
+                "/api/grace/backup",
+            ):
+                grace_path = path.replace("/api/grace/", "/api/", 1)
+                writer.write(_json_response(200, "OK", await relay.proxy_grace_api("POST", grace_path, payload)))
             elif path == "/api/music/auth/ytmusic/start":
                 cid = str(payload.get("client_id", ""))
                 csec = str(payload.get("client_secret", ""))

@@ -16,3 +16,7 @@ bool local_eyes_is_idle_sleepy();
 void local_eyes_set_frame_delay_ms(uint32_t ms);
 uint32_t local_eyes_get_frame_delay_ms();
 uint32_t local_eyes_get_spi_mhz();
+void local_eyes_set_reading_speed(const char* mode);
+const char* local_eyes_get_reading_speed();
+void local_eyes_set_desk_clock(bool enabled);
+bool local_eyes_get_desk_clock();

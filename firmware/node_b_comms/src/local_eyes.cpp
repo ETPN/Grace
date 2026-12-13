@@ -1,5 +1,8 @@
 #include "local_eyes.h"
+#include "grace_cron.h"
+#include "grace_power.h"
 #include "pins.h"
+#include "sys_perf.h"
 
 #include <Arduino.h>
 
@@ -93,6 +96,12 @@ lv_obj_t* heart_l[3]  = {};
 lv_obj_t* heart_r[3]  = {};
 lv_obj_t* chev_bars[4] = {};
 lv_obj_t* caption_label = nullptr;
+lv_obj_t* caption_page_label = nullptr;
+lv_obj_t* glance_label = nullptr;
+
+volatile uint8_t reading_speed_mode = 1; // 0=slow, 1=normal, 2=fast
+volatile bool desk_clock_enabled = true;
+uint32_t last_glance_ms = 0;
 
 struct ObjGeomCache {
     int16_t x = 0, y = 0, w = -1, h = -1, rad = -1, angle = 32767;
@@ -688,6 +697,37 @@ void local_eyes_init() {
     lv_label_set_text(caption_label, "");
     lv_obj_add_flag(caption_label, LV_OBJ_FLAG_HIDDEN);
 
+    caption_page_label = lv_label_create(scr);
+    lv_obj_set_style_text_color(caption_page_label, lv_color_hex(0x64748B), 0);
+    lv_obj_set_style_bg_opa(caption_page_label, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_text_font(caption_page_label, &lv_font_montserrat_12, 0);
+    if (DISP_H < 200) {
+        lv_obj_set_style_text_align(caption_page_label, LV_TEXT_ALIGN_RIGHT, 0);
+        lv_obj_set_pos(caption_page_label, DISP_W - 36, 2);
+        lv_obj_set_size(caption_page_label, 34, 14);
+    } else {
+        lv_obj_set_style_text_align(caption_page_label, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_pos(caption_page_label, 96, 212);
+        lv_obj_set_size(caption_page_label, 48, 16);
+    }
+    lv_label_set_text(caption_page_label, "");
+    lv_obj_add_flag(caption_page_label, LV_OBJ_FLAG_HIDDEN);
+
+    glance_label = lv_label_create(scr);
+    lv_obj_set_style_text_color(glance_label, lv_color_hex(0x94A3B8), 0);
+    lv_obj_set_style_text_align(glance_label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_bg_opa(glance_label, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_text_font(glance_label, &lv_font_montserrat_12, 0);
+    if (DISP_H < 200) {
+        lv_obj_set_pos(glance_label, 4, DISP_H - 16);
+        lv_obj_set_size(glance_label, DISP_W - 8, 14);
+    } else {
+        lv_obj_set_pos(glance_label, 36, 198);
+        lv_obj_set_size(glance_label, 168, 16);
+    }
+    lv_label_set_text(glance_label, "");
+    lv_obj_add_flag(glance_label, LV_OBJ_FLAG_HIDDEN);
+
     last_interaction_ms = millis();
 }
 
@@ -773,8 +813,14 @@ void local_eyes_show_text(const char* text, uint32_t duration_ms) {
         pages[count][take] = '\0';
 
         uint32_t d = 2200U + static_cast<uint32_t>(take) * 90U;
-        if (d < 3000U) d = 3000U;
-        if (d > 7500U) d = 7500U;
+        uint8_t spd = reading_speed_mode;
+        if (spd == 0) {
+            d = (d * 135U) / 100U;
+        } else if (spd == 2) {
+            d = (d * 70U) / 100U;
+        }
+        if (d < 2200U) d = 2200U;
+        if (d > 10000U) d = 10000U;
         durs[count] = d;
         count++;
         pos += advance;
@@ -840,6 +886,8 @@ void local_eyes_update() {
     char cap_buf[CAP_PAGE_BUF];
     bool cap_dirty = false;
     bool caption_active = false;
+    uint8_t cap_idx_snap = 0;
+    uint8_t cap_cnt_snap = 0;
 
     portENTER_CRITICAL(&mood_mux);
     LocalMood mood = target_mood;
@@ -872,18 +920,58 @@ void local_eyes_update() {
         cap_dirty = true;
     }
     caption_active = (caption_page_count > 0);
+    cap_idx_snap = caption_page_idx;
+    cap_cnt_snap = caption_page_count;
     portEXIT_CRITICAL(&mood_mux);
 
     if (cap_dirty && caption_label) {
         lv_label_set_long_mode(caption_label, LV_LABEL_LONG_WRAP);
         lv_label_set_text(caption_label, cap_buf);
         lv_obj_clear_flag(caption_label, LV_OBJ_FLAG_HIDDEN);
+        if (caption_page_label) {
+            if (cap_cnt_snap > 1) {
+                char pg_buf[12];
+                snprintf(pg_buf, sizeof(pg_buf), "%u/%u", static_cast<unsigned>(cap_idx_snap + 1), static_cast<unsigned>(cap_cnt_snap));
+                lv_label_set_text(caption_page_label, pg_buf);
+                lv_obj_clear_flag(caption_page_label, LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_obj_add_flag(caption_page_label, LV_OBJ_FLAG_HIDDEN);
+            }
+        }
     }
 
     if (!caption_active && caption_label) {
         lv_obj_add_flag(caption_label, LV_OBJ_FLAG_HIDDEN);
+        if (caption_page_label) lv_obj_add_flag(caption_page_label, LV_OBJ_FLAG_HIDDEN);
     }
     caption_lift = lerp_f(caption_lift, caption_active ? 1.0f : 0.0f, 0.22f);
+
+    bool show_glance = desk_clock_enabled && !caption_active &&
+                       (mood == LocalMood::NEUTRAL) && !has_expire &&
+                       ((now - interacted_at) >= 15000U);
+    if (glance_label) {
+        if (!show_glance) {
+            lv_obj_add_flag(glance_label, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_clear_flag(glance_label, LV_OBJ_FLAG_HIDDEN);
+            if (last_glance_ms == 0 || (now - last_glance_ms) >= 1000U) {
+                last_glance_ms = now;
+                String tm = grace_cron_short_time();
+                int bp = grace_power_get_battery_pct();
+                char gbuf[40];
+                if (tm.length() > 0 && bp >= 0) {
+                    snprintf(gbuf, sizeof(gbuf), "%s | %d%%", tm.c_str(), bp);
+                } else if (tm.length() > 0) {
+                    snprintf(gbuf, sizeof(gbuf), "%s | %.0fC", tm.c_str(), sys_perf_get_temp_c());
+                } else if (bp >= 0) {
+                    snprintf(gbuf, sizeof(gbuf), "%d%% | %.0fC", bp, sys_perf_get_temp_c());
+                } else {
+                    snprintf(gbuf, sizeof(gbuf), "%.1fC", sys_perf_get_temp_c());
+                }
+                lv_label_set_text(glance_label, gbuf);
+            }
+        }
+    }
 
     if (desired_color != applied_color_hex) {
         applied_color_hex = desired_color;
@@ -1245,6 +1333,27 @@ uint32_t local_eyes_get_spi_mhz() {
     return SPI_FREQUENCY / 1000000U;
 }
 
+void local_eyes_set_reading_speed(const char* mode) {
+    if (!mode) return;
+    if (strcmp(mode, "slow") == 0) reading_speed_mode = 0;
+    else if (strcmp(mode, "fast") == 0) reading_speed_mode = 2;
+    else reading_speed_mode = 1;
+}
+
+const char* local_eyes_get_reading_speed() {
+    if (reading_speed_mode == 0) return "slow";
+    if (reading_speed_mode == 2) return "fast";
+    return "normal";
+}
+
+void local_eyes_set_desk_clock(bool enabled) {
+    desk_clock_enabled = enabled;
+}
+
+bool local_eyes_get_desk_clock() {
+    return desk_clock_enabled;
+}
+
 #else
 
 void local_eyes_init() {}
@@ -1260,5 +1369,9 @@ bool local_eyes_is_idle_sleepy() { return false; }
 void local_eyes_set_frame_delay_ms(uint32_t) {}
 uint32_t local_eyes_get_frame_delay_ms() { return 16; }
 uint32_t local_eyes_get_spi_mhz() { return 0; }
+void local_eyes_set_reading_speed(const char*) {}
+const char* local_eyes_get_reading_speed() { return "normal"; }
+void local_eyes_set_desk_clock(bool) {}
+bool local_eyes_get_desk_clock() { return false; }
 
 #endif

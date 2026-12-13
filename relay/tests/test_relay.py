@@ -92,7 +92,18 @@ def test_schema_and_all_tool_formats_in_sync() -> None:
     schema_path = ROOT_DIR / "protocol" / "schema.json"
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
     mood_enum = set(schema["$defs"]["mood_enum"]["enum"])
-    expected_names = {"set_expression", "move_treads", "move_head_and_lift", "control_music"}
+    expected_names = {
+        "set_expression",
+        "move_treads",
+        "move_head_and_lift",
+        "control_music",
+        "save_memory",
+        "forget_memory",
+        "set_timer",
+        "schedule_daily",
+        "delete_schedule",
+        "get_device_status",
+    }
 
     # Gemini format
     gemini_decls = {d["name"]: d for d in get_gemini_tools()[0]["function_declarations"]}
@@ -304,7 +315,7 @@ async def test_openai_compat_provider_end_to_end() -> None:
     assert len(captured_requests) == 1
     url, _headers, body = captured_requests[0]
     assert url == "http://localhost:11434/v1/chat/completions"
-    assert len(body["tools"]) == 4
+    assert len(body["tools"]) == len(get_openai_tools())
     user_msg = body["messages"][-1]
     assert any(part.get("type") == "image_url" for part in user_msg["content"])
 
@@ -1007,6 +1018,133 @@ async def test_default_grace_http_handles_split_tcp_packets() -> None:
     try:
         res = await _default_grace_http("127.0.0.1", "GET", "/api/status", None, 2.0, port=port)
         assert res == {"ap_mode": False, "ip": "127.0.0.1", "node_a_mode": "ONLINE"}
+    finally:
+        srv.close()
+        await srv.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_grace_device_tools_and_ws_tool_bridge(tmp_path: Path) -> None:
+    calls: list[tuple[str, str, str, Any]] = []
+
+    async def fake_http(
+        host: str, method: str, path: str, payload: dict[str, Any] | None = None, timeout: float = 3.0
+    ) -> dict[str, Any] | None:
+        calls.append((host, method, path, payload))
+        if path == "/api/perf":
+            return {"t": "perf", "cpu_mhz": 240, "temp_c": 36.5}
+        if path == "/api/cron" and method == "GET":
+            return {"synced": True, "jobs": []}
+        if path == "/api/memory" and method == "GET":
+            return {"memories": [{"key": "favorite_cookie", "value": "Fig Newton"}]}
+        return {"ok": True}
+
+    session = MockLiveSession(
+        downlink_events=[
+            ToolCallEvent(
+                call_id="c-mem-1",
+                name="save_memory",
+                args={"key": "favorite_cookie", "value": "Fig Newton"},
+            )
+        ]
+    )
+    @asynccontextmanager
+    async def factory():
+        yield session
+
+    relay = RelayServer(
+        session_factory=factory,
+        env_path=tmp_path / ".env",
+        grace_http_fn=fake_http,
+    )
+    relay.grace_ip = "192.168.10.18"
+
+    # Direct handle_grace_device_tool calls
+    timer_res = await relay.handle_grace_device_tool(
+        "set_timer", {"delay_seconds": 30, "message": "Stretch"}
+    )
+    assert timer_res["ok"] is True
+    assert (
+        "192.168.10.18",
+        "POST",
+        "/api/cron",
+        {"action": "timer", "delay_seconds": 30, "message": "Stretch", "mood": "happy"},
+    ) in calls
+
+    status_res = await relay.handle_grace_device_tool("get_device_status", {})
+    assert status_res["ok"] is True
+    assert status_res["perf"]["temp_c"] == 36.5
+    assert status_res["memories"] == [{"key": "favorite_cookie", "value": "Fig Newton"}]
+
+    # WebSocket ToolCallEvent -> save_memory -> send_tool_response
+    ws_srv = await serve(relay.handle_client, "127.0.0.1", 0)
+    ws_port = ws_srv.sockets[0].getsockname()[1]
+    try:
+        async with websockets.connect(f"ws://127.0.0.1:{ws_port}", proxy=None):
+            await asyncio.sleep(0.15)
+        assert ("192.168.10.18", "POST", "/api/memory", {"action": "set", "key": "favorite_cookie", "value": "Fig Newton"}) in calls
+        assert ("c-mem-1", "save_memory", {"ok": True}) in session.tool_responses
+    finally:
+        session.close()
+        ws_srv.close()
+        await ws_srv.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_web_ui_grace_proxy_routes(tmp_path: Path) -> None:
+    calls: list[tuple[str, str, str, Any]] = []
+
+    async def fake_http(
+        host: str, method: str, path: str, payload: dict[str, Any] | None = None, timeout: float = 3.0
+    ) -> dict[str, Any] | None:
+        calls.append((host, method, path, payload))
+        if path == "/api/memory":
+            return {"memories": [{"key": "pet", "value": "Grace"}]}
+        if path == "/api/power":
+            return {"profile": "balanced", "auto_battery_saver": True}
+        if path == "/api/backup":
+            return {"version": 1, "memories": []}
+        return {"ok": True}
+
+    @asynccontextmanager
+    async def factory():
+        yield MockLiveSession()
+
+    relay = RelayServer(
+        session_factory=factory,
+        env_path=tmp_path / ".env",
+        grace_http_fn=fake_http,
+    )
+    relay.grace_ip = "192.168.10.18"
+    srv = await start_web_dashboard(relay, host="127.0.0.1", port=0)
+    port = srv.sockets[0].getsockname()[1]
+
+    async def http_req(method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        raw_body = json.dumps(body).encode("utf-8") if body is not None else b""
+        req = (
+            f"{method} {path} HTTP/1.1\r\n"
+            f"Host: 127.0.0.1\r\n"
+            f"Content-Type: application/json\r\n"
+            f"Content-Length: {len(raw_body)}\r\n"
+            f"Connection: close\r\n\r\n"
+        ).encode("ascii") + raw_body
+        writer.write(req)
+        await writer.drain()
+        raw = await reader.read()
+        writer.close()
+        await writer.wait_closed()
+        _, _, resp_body = raw.partition(b"\r\n\r\n")
+        return json.loads(resp_body.decode("utf-8"))
+
+    try:
+        mem = await http_req("GET", "/api/grace/memory")
+        assert mem == {"memories": [{"key": "pet", "value": "Grace"}]}
+        pwr = await http_req("POST", "/api/grace/power", {"profile": "battery_saver"})
+        assert pwr["profile"] == "balanced"
+        bak = await http_req("GET", "/api/grace/backup")
+        assert bak["version"] == 1
+        assert ("192.168.10.18", "POST", "/api/power", {"profile": "battery_saver"}) in calls
     finally:
         srv.close()
         await srv.wait_closed()

@@ -13,6 +13,7 @@
 #include <DNSServer.h>
 #include <ESPmDNS.h>
 #include <Preferences.h>
+#include <Update.h>
 #include <ArduinoJson.h>
 
 namespace {
@@ -314,6 +315,35 @@ summary{cursor:pointer;font-size:12px;color:var(--m)}
           <input id="cron-dmsg" placeholder="Daily reminder message" style="flex:1">
           <button class="btn-sec" onclick="addDaily()">+ Daily</button>
         </div>
+      </div>
+    </details>
+    <details id="maint-box" ontoggle="if(this.open)loadDisplay()">
+      <summary>Display, Backup &amp; OTA Update</summary>
+      <div style="display:grid;gap:8px;margin-top:8px">
+        <div class="sub" style="font-weight:600">Subtitle Reading Speed</div>
+        <div class="r" style="gap:6px">
+          <button id="spd-slow" onclick="setReadSpd('slow')">Slow</button>
+          <button id="spd-normal" onclick="setReadSpd('normal')">Normal</button>
+          <button id="spd-fast" onclick="setReadSpd('fast')">Fast</button>
+        </div>
+        <label class="sub" style="display:flex;align-items:center;gap:6px;cursor:pointer">
+          <input id="dclk-cb" type="checkbox" onchange="setDeskClk(this.checked)"/>
+          Show Desk Clock / Glance when idle
+        </label>
+        <div class="sub" style="font-weight:600;margin-top:4px">Backup &amp; Restore (Memories &amp; Schedules)</div>
+        <div class="r" style="gap:6px">
+          <button class="btn-sec" onclick="downloadBackup()">Download Backup (.json)</button>
+          <input id="bak-file" type="file" accept=".json" style="display:none" onchange="restoreBackup(this)"/>
+          <button class="btn-sec" onclick="document.getElementById('bak-file').click()">Restore Backup</button>
+        </div>
+        <div id="bak-msg" class="sub"></div>
+        <div class="sub" style="font-weight:600;margin-top:4px">Wi-Fi Firmware Update (OTA .bin)</div>
+        <div class="r" style="gap:6px">
+          <input id="ota-file" type="file" accept=".bin" style="flex:1"/>
+          <button class="p" onclick="uploadOta()">Upload Firmware</button>
+        </div>
+        <progress id="ota-prog" value="0" max="100" style="width:100%;display:none"></progress>
+        <div id="ota-msg" class="sub"></div>
       </div>
     </details>
   </div>
@@ -733,6 +763,67 @@ async function delCron(id){
   await fetch("/api/cron",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"delete",id})});
   loadAgent();
 }
+async function loadDisplay(){
+  try{
+    const d=await (await fetch("/api/display")).json();
+    ["slow","normal","fast"].forEach(s=>{
+      const b=document.getElementById("spd-"+s);
+      if(b)b.className=(d.reading_speed===s)?"p":"";
+    });
+    const cb=document.getElementById("dclk-cb");
+    if(cb)cb.checked=!!d.desk_clock;
+  }catch(e){}
+}
+async function setReadSpd(reading_speed){
+  await fetch("/api/display",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({reading_speed})});
+  loadDisplay();
+}
+async function setDeskClk(desk_clock){
+  await fetch("/api/display",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({desk_clock:!!desk_clock})});
+  loadDisplay();
+}
+async function downloadBackup(){
+  const msg=document.getElementById("bak-msg");
+  try{
+    const res=await fetch("/api/backup");
+    const txt=await res.text();
+    const blob=new Blob([txt],{type:"application/json"});
+    const a=document.createElement("a");
+    a.href=URL.createObjectURL(blob);
+    a.download="grace-backup.json";
+    a.click();
+    if(msg)msg.textContent="Backup downloaded!";
+  }catch(e){if(msg)msg.textContent="Backup failed.";}
+}
+async function restoreBackup(inp){
+  const f=inp.files&&inp.files[0];if(!f)return;
+  const msg=document.getElementById("bak-msg");
+  try{
+    const txt=await f.text();
+    const r=await fetch("/api/backup",{method:"POST",headers:{"Content-Type":"application/json"},body:txt});
+    const d=await r.json();
+    if(msg)msg.textContent=d.ok?`Restored ${d.restored_memories||0} memories and ${d.restored_schedules||0} schedules!`:"Restore failed.";
+    loadDisplay();loadAgent();loadPerf();loadCfg();
+  }catch(e){if(msg)msg.textContent="Invalid backup file.";}
+  inp.value="";
+}
+function uploadOta(){
+  const inp=document.getElementById("ota-file"),msg=document.getElementById("ota-msg"),prog=document.getElementById("ota-prog");
+  const f=inp.files&&inp.files[0];
+  if(!f){if(msg)msg.textContent="Choose a firmware .bin file first.";return;}
+  if(prog){prog.style.display="block";prog.value=0;}
+  if(msg)msg.textContent="Uploading "+f.name+"...";
+  const xhr=new XMLHttpRequest();
+  xhr.open("POST","/update",true);
+  xhr.upload.onprogress=e=>{if(e.lengthComputable&&prog)prog.value=Math.round(e.loaded*100/e.total);};
+  xhr.onload=()=>{
+    if(xhr.status===200){if(msg)msg.textContent="Update complete! Rebooting Grace...";}
+    else{if(msg)msg.textContent="OTA failed: "+xhr.responseText;}
+  };
+  xhr.onerror=()=>{if(msg)msg.textContent="OTA upload error.";};
+  const fd=new FormData();fd.append("update",f,f.name);
+  xhr.send(fd);
+}
 (async()=>{const c=await loadCfg();const s=await loadStatus();setView(!c.wifi_ssid||(s&&s.ap_mode));setInterval(loadStatus,3000);setInterval(loadPerf,3000);setInterval(loadAgent,3000);})();
 </script>
 </body>
@@ -903,6 +994,164 @@ void handle_post_power() {
     String out;
     serializeJson(res, out);
     server.send(ok ? 200 : 400, "application/json", out);
+}
+
+void handle_get_display() {
+    send_cors();
+    server.send(200, "application/json", grace_display_json());
+}
+
+void handle_post_display() {
+    send_cors();
+    JsonDocument doc;
+    if (deserializeJson(doc, server.arg("plain")) != DeserializationError::Ok) {
+        server.send(400, "application/json", "{\"error\":\"bad json\"}");
+        return;
+    }
+    bool ok = true;
+    if (!doc["reading_speed"].isNull()) {
+        ok = grace_power_set_reading_speed(doc["reading_speed"].as<String>());
+    }
+    if (!doc["desk_clock"].isNull()) {
+        grace_power_set_desk_clock(doc["desk_clock"].as<bool>());
+    }
+    JsonDocument res;
+    res["ok"] = ok;
+    res["display"] = serialized(grace_display_json());
+    String out;
+    serializeJson(res, out);
+    server.send(ok ? 200 : 400, "application/json", out);
+}
+
+void handle_get_backup() {
+    send_cors();
+    JsonDocument doc;
+    doc["version"] = 1;
+    doc["eye_color"] = cfg.eye_color;
+    doc["reading_speed"] = grace_power_get_reading_speed();
+    doc["desk_clock"] = grace_power_get_desk_clock();
+    doc["tz"] = grace_cron_get_tz();
+
+    JsonObject pwr = doc["power"].to<JsonObject>();
+    pwr["profile"] = grace_power_get_profile();
+    pwr["auto_battery_saver"] = grace_power_get_auto_saver();
+
+    JsonDocument mem_doc;
+    deserializeJson(mem_doc, grace_memory_list_json());
+    doc["memories"] = mem_doc["memories"];
+
+    JsonDocument cron_doc;
+    deserializeJson(cron_doc, grace_cron_list_json());
+    JsonArray daily = doc["daily_jobs"].to<JsonArray>();
+    for (JsonObject j : cron_doc["jobs"].as<JsonArray>()) {
+        if (strcmp(j["kind"] | "", "daily") == 0) {
+            JsonObject dj = daily.add<JsonObject>();
+            dj["hour"] = j["hour"];
+            dj["minute"] = j["minute"];
+            dj["message"] = j["message"];
+            dj["mood"] = j["mood"];
+        }
+    }
+
+    String out;
+    serializeJson(doc, out);
+    server.send(200, "application/json", out);
+}
+
+void handle_post_backup() {
+    send_cors();
+    JsonDocument doc;
+    if (deserializeJson(doc, server.arg("plain")) != DeserializationError::Ok) {
+        server.send(400, "application/json", "{\"error\":\"bad json\"}");
+        return;
+    }
+
+    if (!doc["eye_color"].isNull()) {
+        String col = doc["eye_color"].as<String>();
+        if (col.startsWith("#") && col.length() == 7) {
+            cfg.eye_color = col;
+            save_config_to_nvs();
+            uart_send_color(col.c_str());
+        }
+    }
+    if (!doc["reading_speed"].isNull()) {
+        grace_power_set_reading_speed(doc["reading_speed"].as<String>());
+    }
+    if (!doc["desk_clock"].isNull()) {
+        grace_power_set_desk_clock(doc["desk_clock"].as<bool>());
+    }
+    if (!doc["tz"].isNull()) {
+        grace_cron_set_tz(doc["tz"].as<String>());
+    }
+    if (doc["power"].is<JsonObject>()) {
+        JsonObject pwr = doc["power"];
+        if (!pwr["profile"].isNull()) grace_power_set_profile(pwr["profile"].as<String>());
+        if (!pwr["auto_battery_saver"].isNull()) grace_power_set_auto_saver(pwr["auto_battery_saver"].as<bool>());
+    }
+
+    int mem_count = 0;
+    if (doc["memories"].is<JsonArray>()) {
+        grace_memory_clear();
+        for (JsonObject m : doc["memories"].as<JsonArray>()) {
+            if (grace_memory_set(m["key"] | "", m["value"] | "")) {
+                mem_count++;
+            }
+        }
+    }
+
+    int cron_count = 0;
+    if (doc["daily_jobs"].is<JsonArray>()) {
+        grace_cron_clear_daily();
+        for (JsonObject j : doc["daily_jobs"].as<JsonArray>()) {
+            if (grace_cron_add_daily(j["hour"] | -1, j["minute"] | -1, j["message"] | "", j["mood"] | "happy") > 0) {
+                cron_count++;
+            }
+        }
+    }
+
+    JsonDocument res;
+    res["ok"] = true;
+    res["restored_memories"] = mem_count;
+    res["restored_schedules"] = cron_count;
+    String out;
+    serializeJson(res, out);
+    server.send(200, "application/json", out);
+}
+
+void handle_ota_done() {
+    send_cors();
+    bool ok = !Update.hasError();
+    if (ok) {
+        uart_send_emote("happy", 3000);
+        uart_send_say("Update complete! Rebooting...", 0);
+        server.send(200, "application/json", "{\"ok\":true}");
+        reboot_at_ms = millis() + 800;
+    } else {
+        uart_send_emote("sad", 3000);
+        server.send(500, "text/plain", Update.errorString());
+    }
+}
+
+void handle_ota_upload() {
+    HTTPUpload& upload = server.upload();
+    if (upload.status == UPLOAD_FILE_START) {
+        Serial.printf("[OTA] Start: %s\n", upload.filename.c_str());
+        uart_send_emote("curious", 30000);
+        uart_send_say("Updating firmware...", 0);
+        if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
+            Update.printError(Serial);
+        }
+    } else if (upload.status == UPLOAD_FILE_WRITE) {
+        if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
+            Update.printError(Serial);
+        }
+    } else if (upload.status == UPLOAD_FILE_END) {
+        if (Update.end(true)) {
+            Serial.printf("[OTA] Success: %u bytes\n", upload.totalSize);
+        } else {
+            Update.printError(Serial);
+        }
+    }
 }
 
 void handle_face() {
@@ -1122,6 +1371,14 @@ void setup_portal_init() {
     server.on("/api/power", HTTP_GET, handle_get_power);
     server.on("/api/power", HTTP_POST, handle_post_power);
     server.on("/api/power", HTTP_OPTIONS, handle_options);
+    server.on("/api/display", HTTP_GET, handle_get_display);
+    server.on("/api/display", HTTP_POST, handle_post_display);
+    server.on("/api/display", HTTP_OPTIONS, handle_options);
+    server.on("/api/backup", HTTP_GET, handle_get_backup);
+    server.on("/api/backup", HTTP_POST, handle_post_backup);
+    server.on("/api/backup", HTTP_OPTIONS, handle_options);
+    server.on("/update", HTTP_POST, handle_ota_done, handle_ota_upload);
+    server.on("/update", HTTP_OPTIONS, handle_options);
     server.on("/api/memory", HTTP_GET, handle_get_memory);
     server.on("/api/memory", HTTP_POST, handle_post_memory);
     server.on("/api/memory", HTTP_OPTIONS, handle_options);

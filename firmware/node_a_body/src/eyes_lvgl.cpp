@@ -28,6 +28,7 @@ lv_obj_t* heart_l[3]  = {};
 lv_obj_t* heart_r[3]  = {};
 lv_obj_t* chev_bars[4] = {};
 lv_obj_t* caption_label = nullptr;
+lv_obj_t* caption_page_label = nullptr;
 
 struct ObjGeomCache {
     int16_t x = 0, y = 0, w = -1, h = -1, rad = -1, angle = 32767;
@@ -309,6 +310,16 @@ void eyes_init() {
     lv_label_set_text(caption_label, "");
     lv_obj_add_flag(caption_label, LV_OBJ_FLAG_HIDDEN);
 
+    caption_page_label = lv_label_create(scr);
+    lv_obj_set_style_text_color(caption_page_label, lv_color_hex(0x64748B), 0);
+    lv_obj_set_style_text_align(caption_page_label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_bg_opa(caption_page_label, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_text_font(caption_page_label, LV_FONT_DEFAULT, 0);
+    lv_obj_set_pos(caption_page_label, 96, 212);
+    lv_obj_set_size(caption_page_label, 48, 16);
+    lv_label_set_text(caption_page_label, "");
+    lv_obj_add_flag(caption_page_label, LV_OBJ_FLAG_HIDDEN);
+
     last_interaction_ms = millis();
 }
 
@@ -447,6 +458,8 @@ void eyes_update() {
     char cap_buf[CAP_PAGE_BUF];
     bool cap_dirty = false;
     bool caption_active = false;
+    uint8_t cap_idx_snap = 0;
+    uint8_t cap_cnt_snap = 0;
 
     portENTER_CRITICAL(&mood_mux);
     EyeMood mood = target_mood;
@@ -478,16 +491,29 @@ void eyes_update() {
         cap_dirty = true;
     }
     caption_active = (caption_page_count > 0);
+    cap_idx_snap = caption_page_idx;
+    cap_cnt_snap = caption_page_count;
     portEXIT_CRITICAL(&mood_mux);
 
     if (cap_dirty && caption_label) {
         lv_label_set_long_mode(caption_label, LV_LABEL_LONG_WRAP);
         lv_label_set_text(caption_label, cap_buf);
         lv_obj_clear_flag(caption_label, LV_OBJ_FLAG_HIDDEN);
+        if (caption_page_label) {
+            if (cap_cnt_snap > 1) {
+                char pg_buf[12];
+                snprintf(pg_buf, sizeof(pg_buf), "%u/%u", static_cast<unsigned>(cap_idx_snap + 1), static_cast<unsigned>(cap_cnt_snap));
+                lv_label_set_text(caption_page_label, pg_buf);
+                lv_obj_clear_flag(caption_page_label, LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_obj_add_flag(caption_page_label, LV_OBJ_FLAG_HIDDEN);
+            }
+        }
     }
 
     if (!caption_active && caption_label) {
         lv_obj_add_flag(caption_label, LV_OBJ_FLAG_HIDDEN);
+        if (caption_page_label) lv_obj_add_flag(caption_page_label, LV_OBJ_FLAG_HIDDEN);
     }
     caption_lift = lerp_f(caption_lift, caption_active ? 1.0f : 0.0f, 0.22f);
 

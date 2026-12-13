@@ -33,6 +33,7 @@ from tools import (
     DRIVE_MS_MAX,
     EMOTE_MS_MAX,
     EMOTE_MS_MIN,
+    GRACE_DEVICE_TOOLS,
     HEAD_MAX,
     HEAD_MIN,
     LIFT_MAX,
@@ -577,6 +578,70 @@ class RelayServer:
             await music.stop_robot_stream()
         return result
 
+    async def proxy_grace_api(
+        self,
+        method: str,
+        path: str,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if not self.grace_ip:
+            return {"ok": False, "error": "Grace is not connected yet. Use Auto-Find Grace first."}
+        res = await self._grace_http(self.grace_ip, method, path, payload, 5.0)
+        if res is None:
+            return {"ok": False, "error": f"Could not reach Grace at {self.grace_ip}"}
+        return res
+
+    async def handle_grace_device_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        if not self.grace_ip:
+            return {"ok": False, "error": "Grace IP is not paired yet."}
+        if name == "save_memory":
+            return await self.proxy_grace_api(
+                "POST",
+                "/api/memory",
+                {"action": "set", "key": str(args.get("key", "")), "value": str(args.get("value", ""))},
+            )
+        if name == "forget_memory":
+            return await self.proxy_grace_api(
+                "POST",
+                "/api/memory",
+                {"action": "delete", "key": str(args.get("key", ""))},
+            )
+        if name == "set_timer":
+            return await self.proxy_grace_api(
+                "POST",
+                "/api/cron",
+                {
+                    "action": "timer",
+                    "delay_seconds": int(args.get("delay_seconds", 0) or 0),
+                    "message": str(args.get("message", "")),
+                    "mood": str(args.get("mood", "happy") or "happy"),
+                },
+            )
+        if name == "schedule_daily":
+            return await self.proxy_grace_api(
+                "POST",
+                "/api/cron",
+                {
+                    "action": "daily",
+                    "hour": int(args.get("hour", -1)),
+                    "minute": int(args.get("minute", -1)),
+                    "message": str(args.get("message", "")),
+                    "mood": str(args.get("mood", "happy") or "happy"),
+                },
+            )
+        if name == "delete_schedule":
+            return await self.proxy_grace_api(
+                "POST",
+                "/api/cron",
+                {"action": "delete", "id": int(args.get("id", 0) or 0)},
+            )
+        if name == "get_device_status":
+            perf = await self.proxy_grace_api("GET", "/api/perf")
+            cron = await self.proxy_grace_api("GET", "/api/cron")
+            mem = await self.proxy_grace_api("GET", "/api/memory")
+            return {"ok": True, "perf": perf, "cron": cron, "memories": mem.get("memories", [])}
+        return {"ok": False, "error": f"Unknown device tool: {name}"}
+
     def _record_incoming_json(self, data: dict[str, Any]) -> None:
         t = data.get("t")
         if t == "stat":
@@ -669,6 +734,10 @@ class RelayServer:
                             await websocket.send(json.dumps(cmd))
                         await ai_session.send_tool_response(event.call_id, event.name, result)
                         continue
+                    if event.name in GRACE_DEVICE_TOOLS:
+                        result = await self.handle_grace_device_tool(event.name, event.args)
+                        await ai_session.send_tool_response(event.call_id, event.name, result)
+                        continue
                     try:
                         cmds = translate_tool_call(event.name, event.args, self.next_seq)
                         for cmd in cmds:
@@ -688,7 +757,7 @@ class RelayServer:
                         )
                 elif isinstance(event, TextReplyEvent):
                     logger.info("AI text reply: %s", event.text)
-                    caption = " ".join(event.text.splitlines()).strip()[:220]
+                    caption = " ".join(event.text.splitlines()).strip()[:480]
                     if caption:
                         await websocket.send(
                             json.dumps({"t": "cmd", "seq": self.next_seq(), "op": "say", "text": caption})

@@ -6,6 +6,17 @@ import copy
 import re
 from typing import Any, Callable
 
+GRACE_DEVICE_TOOLS = frozenset(
+    {
+        "save_memory",
+        "forget_memory",
+        "set_timer",
+        "schedule_daily",
+        "delete_schedule",
+        "get_device_status",
+    }
+)
+
 ALLOWED_MOODS = frozenset(
     {
         "neutral",
@@ -156,6 +167,81 @@ CANONICAL_TOOLS: list[dict[str, Any]] = [
                 },
             },
             "required": ["action"],
+        },
+    },
+    {
+        "name": "save_memory",
+        "description": "Save a persistent fact or preference about the user in Grace's NVS memory.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "key": {
+                    "type": "string",
+                    "description": "Short snake_case key (max 32 chars), e.g. favorite_cookie",
+                },
+                "value": {
+                    "type": "string",
+                    "description": "Concise value to remember (max 120 chars)",
+                },
+            },
+            "required": ["key", "value"],
+        },
+    },
+    {
+        "name": "forget_memory",
+        "description": "Delete a saved fact from Grace's NVS memory by key.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "key": {"type": "string", "description": "Key of the memory to delete"},
+            },
+            "required": ["key"],
+        },
+    },
+    {
+        "name": "set_timer",
+        "description": "Set a one-shot countdown timer in seconds that triggers a reminder on Grace.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "delay_seconds": {"type": "integer", "description": "Delay in seconds (1 to 86400)"},
+                "message": {"type": "string", "description": "Reminder message to display when timer fires"},
+                "mood": {"type": "string", "description": "Optional mood when firing (default happy)"},
+            },
+            "required": ["delay_seconds", "message"],
+        },
+    },
+    {
+        "name": "schedule_daily",
+        "description": "Schedule a recurring daily reminder on Grace at a 24-hour time (hour and minute).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "hour": {"type": "integer", "description": "24-hour clock hour (0-23)"},
+                "minute": {"type": "integer", "description": "Minute (0-59)"},
+                "message": {"type": "string", "description": "Reminder message to display"},
+                "mood": {"type": "string", "description": "Optional mood when firing (default happy)"},
+            },
+            "required": ["hour", "minute", "message"],
+        },
+    },
+    {
+        "name": "delete_schedule",
+        "description": "Delete an active timer or daily schedule on Grace by its numeric ID.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "integer", "description": "Numeric ID of the timer or daily schedule"},
+            },
+            "required": ["id"],
+        },
+    },
+    {
+        "name": "get_device_status",
+        "description": "Read Grace's live chip temperature, RAM, CPU, uptime, local time, schedules, and memories.",
+        "parameters": {
+            "type": "object",
+            "properties": {},
         },
     },
 ]
