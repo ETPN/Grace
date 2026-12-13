@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <WiFi.h>
 #include "pins.h"
 #include "config.h"
 #include "audio_i2s.h"
@@ -6,6 +7,7 @@
 #include "uart_bridge.h"
 #include "setup_portal.h"
 #include "direct_ai.h"
+#include "local_eyes.h"
 #include "ws_client.h"
 
 namespace {
@@ -14,6 +16,7 @@ int16_t mic_pcm[MIC_CHUNK_SAMPLES];
 char uart_rx_buf[512];
 size_t uart_rx_len = 0;
 
+#if !defined(AUDIO_ENABLED) || AUDIO_ENABLED
 void task_audio_tx(void* param) {
     (void)param;
     for (;;) {
@@ -25,7 +28,9 @@ void task_audio_tx(void* param) {
         }
     }
 }
+#endif
 
+#if !defined(CAMERA_ENABLED) || CAMERA_ENABLED
 void task_camera_tx(void* param) {
     (void)param;
     for (;;) {
@@ -39,6 +44,17 @@ void task_camera_tx(void* param) {
         vTaskDelay(pdMS_TO_TICKS(CAMERA_INTERVAL_MS));
     }
 }
+#endif
+
+#if defined(LOCAL_EYES_ENABLED) && LOCAL_EYES_ENABLED
+void task_local_eyes(void* param) {
+    (void)param;
+    for (;;) {
+        local_eyes_update();
+        vTaskDelay(pdMS_TO_TICKS(16));
+    }
+}
+#endif
 
 void task_uart_rx(void* param) {
     (void)param;
@@ -73,13 +89,25 @@ void task_uart_rx(void* param) {
 
 void setup() {
     Serial.begin(115200);
+    Serial.println("[Grace] Booting...");
     uart_bridge_init(UART1_BAUD, PIN_UART1_RX, PIN_UART1_TX);
 
+#if !defined(AUDIO_ENABLED) || AUDIO_ENABLED
     audio_i2s_init();
+#endif
+#if !defined(CAMERA_ENABLED) || CAMERA_ENABLED
     camera_dvp_init();
+#endif
+#if defined(LOCAL_EYES_ENABLED) && LOCAL_EYES_ENABLED
+    local_eyes_init();
+    Serial.println("[Grace] Local eyes ready");
+#endif
     setup_portal_init();
+    Serial.printf("[Grace] Portal ready (STA=%d, IP=%s)\n",
+                  setup_portal_sta_connected() ? 1 : 0,
+                  setup_portal_sta_connected() ? WiFi.localIP().toString().c_str() : WiFi.softAPIP().toString().c_str());
 
-    // Sync saved eye color to Node A on boot
+    // Sync saved eye color to Node A (and local eyes in all-in-one mode) on boot
     uart_send_color(setup_portal_config().eye_color.c_str());
 
     const DeviceConfig& cfg = setup_portal_config();
@@ -91,8 +119,15 @@ void setup() {
         }
     }
 
+#if !defined(AUDIO_ENABLED) || AUDIO_ENABLED
     xTaskCreatePinnedToCore(task_audio_tx,  "task_audio_tx",  4096, nullptr, 3, nullptr, 1);
+#endif
+#if !defined(CAMERA_ENABLED) || CAMERA_ENABLED
     xTaskCreatePinnedToCore(task_camera_tx, "task_camera_tx", 4096, nullptr, 2, nullptr, 1);
+#endif
+#if defined(LOCAL_EYES_ENABLED) && LOCAL_EYES_ENABLED
+    xTaskCreatePinnedToCore(task_local_eyes, "task_local_eyes", 6144, nullptr, 2, nullptr, 1);
+#endif
     xTaskCreatePinnedToCore(task_uart_rx,   "task_uart_rx",   4096, nullptr, 3, nullptr, 0);
 }
 

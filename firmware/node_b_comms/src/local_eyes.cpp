@@ -1,0 +1,595 @@
+#include "local_eyes.h"
+#include "pins.h"
+
+#include <Arduino.h>
+
+#if defined(LOCAL_EYES_ENABLED) && LOCAL_EYES_ENABLED
+
+#include <ArduinoJson.h>
+#include <Adafruit_NeoPixel.h>
+#include <TFT_eSPI.h>
+#include <lvgl.h>
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifndef LOCAL_TFT_ROTATION
+#define LOCAL_TFT_ROTATION 0
+#endif
+
+namespace {
+
+#ifdef TFT_WIDTH
+constexpr int RAW_TFT_W = TFT_WIDTH;
+#else
+constexpr int RAW_TFT_W = 240;
+#endif
+#ifdef TFT_HEIGHT
+constexpr int RAW_TFT_H = TFT_HEIGHT;
+#else
+constexpr int RAW_TFT_H = 240;
+#endif
+
+constexpr int DISP_W = ((LOCAL_TFT_ROTATION % 2) == 1) ? RAW_TFT_H : RAW_TFT_W;
+constexpr int DISP_H = ((LOCAL_TFT_ROTATION % 2) == 1) ? RAW_TFT_W : RAW_TFT_H;
+constexpr float EYE_SCALE = (DISP_H < 200) ? 0.60f : 1.0f;
+constexpr float GAP_SCALE = (DISP_W < 200) ? 0.65f : 1.0f;
+constexpr uint32_t DEFAULT_EYE_HEX = 0x00E5FF;
+constexpr uint32_t BG_COLOR_HEX    = 0x000000;
+constexpr int MOOD_LED_COUNT       = 8;
+
+enum class LocalMood : uint8_t {
+    NEUTRAL = 0,
+    HAPPY,
+    CURIOUS,
+    LISTENING,
+    SPEAKING,
+    SLEEPY,
+    STARTLED,
+    ANGRY,
+};
+
+TFT_eSPI tft = TFT_eSPI();
+lv_disp_draw_buf_t draw_buf;
+lv_color_t buf1[DISP_W * 20];
+
+Adafruit_NeoPixel strip(MOOD_LED_COUNT, PIN_FREE_2, NEO_GRB + NEO_KHZ800);
+#ifdef ONBOARD_RGB_LED_PIN
+Adafruit_NeoPixel onboard_led(1, ONBOARD_RGB_LED_PIN, NEO_GRB + NEO_KHZ800);
+#endif
+
+lv_obj_t* left_eye    = nullptr;
+lv_obj_t* right_eye   = nullptr;
+lv_obj_t* left_lid    = nullptr;
+lv_obj_t* right_lid   = nullptr;
+lv_obj_t* left_cheek  = nullptr;
+lv_obj_t* right_cheek = nullptr;
+
+portMUX_TYPE mood_mux = portMUX_INITIALIZER_UNLOCKED;
+volatile LocalMood target_mood = LocalMood::NEUTRAL;
+volatile uint32_t mood_expire_ms = 0;
+volatile uint32_t target_color_hex = DEFAULT_EYE_HEX;
+volatile uint32_t last_interaction_ms = 0;
+uint32_t applied_color_hex = DEFAULT_EYE_HEX;
+
+enum class IdlePhase : uint8_t {
+    AWAKE = 0,
+    CURIOUS_GLANCE,
+    BORED,
+    SLEEPY,
+    DOZING,
+};
+
+IdlePhase idle_phase = IdlePhase::AWAKE;
+uint32_t next_idle_event_ms = 26000;
+uint32_t idle_phase_end_ms = 0;
+
+struct EyeGeometry {
+    float lw, lh;
+    float rw, rh;
+    float offset_x, offset_y;
+    float lid_top_l, lid_top_r;
+    float brow_angle_l, brow_angle_r;
+    float cheek_lift;
+    float radius;
+};
+
+EyeGeometry cur_geo = {64, 80, 64, 80, 0, 0, 0, 0, 0, 0, 0, 18};
+uint32_t next_blink_ms = 2500;
+bool blinking = false;
+bool double_blink_pending = false;
+uint32_t blink_start_ms = 0;
+uint32_t next_saccade_ms = 1800;
+float saccade_x = 0.0f;
+float saccade_y = 0.0f;
+
+LocalMood parse_mood(const char* s) {
+    if (!s) return LocalMood::NEUTRAL;
+    if (strcmp(s, "happy") == 0)     return LocalMood::HAPPY;
+    if (strcmp(s, "curious") == 0)   return LocalMood::CURIOUS;
+    if (strcmp(s, "listening") == 0) return LocalMood::LISTENING;
+    if (strcmp(s, "speaking") == 0)  return LocalMood::SPEAKING;
+    if (strcmp(s, "sleepy") == 0)    return LocalMood::SLEEPY;
+    if (strcmp(s, "startled") == 0)  return LocalMood::STARTLED;
+    if (strcmp(s, "angry") == 0)     return LocalMood::ANGRY;
+    return LocalMood::NEUTRAL;
+}
+
+void disp_flush_cb(lv_disp_drv_t* disp, const lv_area_t* area, lv_color_t* color_p) {
+    uint32_t w = static_cast<uint32_t>(area->x2 - area->x1 + 1);
+    uint32_t h = static_cast<uint32_t>(area->y2 - area->y1 + 1);
+    tft.startWrite();
+    tft.setAddrWindow(area->x1, area->y1, w, h);
+    tft.pushColors(reinterpret_cast<uint16_t*>(&color_p->full), w * h, true);
+    tft.endWrite();
+    lv_disp_flush_ready(disp);
+}
+
+EyeGeometry target_geometry_for(LocalMood mood, uint32_t now_ms) {
+    EyeGeometry g = {64, 80, 64, 80, 0, 0, 0, 0, 0, 0, 0, 18};
+    switch (mood) {
+        case LocalMood::HAPPY:
+            g.lh = 52; g.rh = 52; g.lw = 70; g.rw = 70;
+            g.offset_y = -6; g.cheek_lift = 24; g.radius = 26;
+            break;
+        case LocalMood::CURIOUS:
+            g.lw = 58; g.lh = 72; g.rw = 72; g.rh = 88;
+            g.offset_x = 4; g.offset_y = -4;
+            break;
+        case LocalMood::LISTENING:
+            g.lw = 68; g.lh = 86; g.rw = 68; g.rh = 86; g.offset_y = -4;
+            break;
+        case LocalMood::SPEAKING: {
+            float pulse = 1.0f + 0.14f * sinf(now_ms * 0.018f);
+            g.lw = 64; g.rw = 64; g.lh = 72 * pulse; g.rh = 72 * pulse;
+            break;
+        }
+        case LocalMood::SLEEPY:
+            g.lh = 60; g.rh = 60; g.lid_top_l = 36; g.lid_top_r = 36; g.offset_y = 8;
+            break;
+        case LocalMood::STARTLED:
+            g.lw = 74; g.lh = 96; g.rw = 74; g.rh = 96; g.radius = 22;
+            break;
+        case LocalMood::ANGRY:
+            g.lw = 66; g.lh = 60; g.rw = 66; g.rh = 60;
+            g.lid_top_l = 24; g.lid_top_r = 24;
+            g.brow_angle_l = 180; g.brow_angle_r = -180; g.radius = 10;
+            break;
+        case LocalMood::NEUTRAL:
+        default:
+            break;
+    }
+    return g;
+}
+
+float lerp_f(float a, float b, float t) { return a + (b - a) * t; }
+
+void update_leds(LocalMood mood, uint32_t now_ms) {
+    uint8_t ob_r = 0, ob_g = 0, ob_b = 0;
+    for (int i = 0; i < MOOD_LED_COUNT; ++i) {
+        uint8_t r = 0, g = 0, b = 0;
+        switch (mood) {
+            case LocalMood::HAPPY: {
+                float v = 0.5f + 0.5f * sinf(now_ms * 0.004f + i * 0.45f);
+                r = static_cast<uint8_t>(v * 20);
+                g = static_cast<uint8_t>(140 + v * 115);
+                b = static_cast<uint8_t>(80 + v * 90);
+                break;
+            }
+            case LocalMood::CURIOUS: {
+                int idx = (now_ms / 100U) % MOOD_LED_COUNT;
+                int dist = abs(i - idx);
+                if (dist == 0) { r = 255; g = 190; }
+                else if (dist == 1) { r = 110; g = 80; }
+                else { g = 35; b = 50; }
+                break;
+            }
+            case LocalMood::LISTENING: {
+                float p = 0.5f + 0.5f * sinf(now_ms * 0.008f);
+                g = static_cast<uint8_t>(120 + p * 135);
+                b = static_cast<uint8_t>(180 + p * 75);
+                break;
+            }
+            case LocalMood::SPEAKING: {
+                float d = fabsf(static_cast<float>(i) - 3.5f);
+                float lvl = 2.0f + 2.0f * sinf(now_ms * 0.02f);
+                if (d <= lvl) { r = 20; g = 255; b = 220; }
+                else { g = 25; b = 35; }
+                break;
+            }
+            case LocalMood::SLEEPY: {
+                float br = 0.2f + 0.55f * (0.5f + 0.5f * sinf(now_ms * 0.002f));
+                r = static_cast<uint8_t>(130 * br);
+                g = static_cast<uint8_t>(40 * br);
+                b = static_cast<uint8_t>(220 * br);
+                break;
+            }
+            case LocalMood::STARTLED:
+                if (((now_ms / 120U) % 2U) == 0U) { r = 255; g = 60; }
+                break;
+            case LocalMood::ANGRY: {
+                float p = 0.65f + 0.35f * sinf(now_ms * 0.01f);
+                r = static_cast<uint8_t>(255 * p);
+                g = static_cast<uint8_t>(18 * p);
+                b = 10;
+                break;
+            }
+            case LocalMood::NEUTRAL:
+            default: {
+                float br = 0.35f + 0.45f * (0.5f + 0.5f * sinf(now_ms * 0.003f));
+                r = static_cast<uint8_t>(((applied_color_hex >> 16) & 0xFFU) * br);
+                g = static_cast<uint8_t>(((applied_color_hex >> 8) & 0xFFU) * br);
+                b = static_cast<uint8_t>((applied_color_hex & 0xFFU) * br);
+                break;
+            }
+        }
+        strip.setPixelColor(i, strip.Color(r, g, b));
+        if (i == 3) {
+            ob_r = r;
+            ob_g = g;
+            ob_b = b;
+        }
+    }
+    strip.show();
+#ifdef ONBOARD_RGB_LED_PIN
+    if (mood == LocalMood::CURIOUS) {
+        float p = 0.45f + 0.55f * sinf(now_ms * 0.006f);
+        ob_r = static_cast<uint8_t>(255 * p);
+        ob_g = static_cast<uint8_t>(170 * p);
+        ob_b = 15;
+    } else if (mood == LocalMood::SPEAKING) {
+        float p = 0.35f + 0.65f * (0.5f + 0.5f * sinf(now_ms * 0.02f));
+        ob_r = static_cast<uint8_t>(20 * p);
+        ob_g = static_cast<uint8_t>(255 * p);
+        ob_b = static_cast<uint8_t>(220 * p);
+    }
+    onboard_led.setPixelColor(0, onboard_led.Color(ob_r, ob_g, ob_b));
+    onboard_led.show();
+#endif
+}
+
+} // namespace
+
+void local_eyes_init() {
+    strip.begin();
+    strip.setBrightness(64);
+    strip.show();
+#ifdef ONBOARD_RGB_LED_PIN
+    onboard_led.begin();
+    onboard_led.setBrightness(36);
+    onboard_led.show();
+#endif
+
+#ifdef TFT_BL
+    pinMode(TFT_BL, OUTPUT);
+    digitalWrite(TFT_BL, HIGH);
+#endif
+
+    tft.begin();
+    tft.setRotation(LOCAL_TFT_ROTATION);
+    tft.fillScreen(TFT_BLACK);
+    Serial.printf("[Grace] TFT %dx%d rot=%d\n", tft.width(), tft.height(), LOCAL_TFT_ROTATION);
+
+    lv_init();
+    lv_disp_draw_buf_init(&draw_buf, buf1, nullptr, DISP_W * 20);
+
+    static lv_disp_drv_t disp_drv;
+    lv_disp_drv_init(&disp_drv);
+    disp_drv.hor_res = DISP_W;
+    disp_drv.ver_res = DISP_H;
+    disp_drv.flush_cb = disp_flush_cb;
+    disp_drv.draw_buf = &draw_buf;
+    lv_disp_drv_register(&disp_drv);
+
+    lv_obj_t* scr = lv_scr_act();
+    lv_obj_set_style_bg_color(scr, lv_color_hex(BG_COLOR_HEX), 0);
+    lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+
+    auto make_eye = [&](lv_obj_t*& eye_obj, lv_obj_t*& lid_obj, lv_obj_t*& cheek_obj) {
+        eye_obj = lv_obj_create(scr);
+        lv_obj_remove_style_all(eye_obj);
+        lv_obj_set_style_bg_color(eye_obj, lv_color_hex(DEFAULT_EYE_HEX), 0);
+        lv_obj_set_style_bg_opa(eye_obj, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(eye_obj, 18, 0);
+
+        lid_obj = lv_obj_create(scr);
+        lv_obj_remove_style_all(lid_obj);
+        lv_obj_set_style_bg_color(lid_obj, lv_color_hex(BG_COLOR_HEX), 0);
+        lv_obj_set_style_bg_opa(lid_obj, LV_OPA_COVER, 0);
+
+        cheek_obj = lv_obj_create(scr);
+        lv_obj_remove_style_all(cheek_obj);
+        lv_obj_set_style_bg_color(cheek_obj, lv_color_hex(BG_COLOR_HEX), 0);
+        lv_obj_set_style_bg_opa(cheek_obj, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(cheek_obj, LV_RADIUS_CIRCLE, 0);
+    };
+
+    make_eye(left_eye, left_lid, left_cheek);
+    make_eye(right_eye, right_lid, right_cheek);
+    last_interaction_ms = millis();
+}
+
+void local_eyes_set_mood(const char* mood_str, uint32_t duration_ms) {
+    LocalMood m = parse_mood(mood_str);
+    uint32_t now = millis();
+    portENTER_CRITICAL(&mood_mux);
+    target_mood = m;
+    mood_expire_ms = (duration_ms > 0) ? (now + duration_ms) : 0;
+    last_interaction_ms = now;
+    portEXIT_CRITICAL(&mood_mux);
+}
+
+void local_eyes_set_color_hex(const char* hex_str) {
+    if (!hex_str) return;
+    const char* p = (hex_str[0] == '#') ? (hex_str + 1) : hex_str;
+    uint32_t val = static_cast<uint32_t>(strtoul(p, nullptr, 16)) & 0xFFFFFFU;
+    uint32_t now = millis();
+    portENTER_CRITICAL(&mood_mux);
+    target_color_hex = val;
+    last_interaction_ms = now;
+    portEXIT_CRITICAL(&mood_mux);
+}
+
+void local_eyes_handle_json(const char* line, size_t len) {
+    if (!line || len == 0) return;
+    JsonDocument doc;
+    if (deserializeJson(doc, line, len)) return;
+    const char* op = doc["op"] | "";
+    if (strcmp(op, "emote") == 0) {
+        const char* val = doc["val"] | "neutral";
+        uint32_t ms = doc["ms"] | 0;
+        local_eyes_set_mood(val, ms);
+        if (!doc["color"].isNull()) {
+            local_eyes_set_color_hex(doc["color"].as<const char*>());
+        }
+    } else if (strcmp(op, "color") == 0) {
+        if (!doc["hex"].isNull()) {
+            local_eyes_set_color_hex(doc["hex"].as<const char*>());
+        }
+    }
+}
+
+void local_eyes_update() {
+    uint32_t now = millis();
+
+    portENTER_CRITICAL(&mood_mux);
+    LocalMood mood = target_mood;
+    uint32_t desired_color = target_color_hex;
+    uint32_t interacted_at = last_interaction_ms;
+    bool has_expire = (mood_expire_ms > 0);
+    if (mood_expire_ms > 0 && static_cast<int32_t>(now - mood_expire_ms) >= 0) {
+        target_mood = LocalMood::NEUTRAL;
+        mood = LocalMood::NEUTRAL;
+        mood_expire_ms = 0;
+        has_expire = false;
+    }
+    portEXIT_CRITICAL(&mood_mux);
+
+    if (desired_color != applied_color_hex) {
+        applied_color_hex = desired_color;
+        lv_color_t c = lv_color_hex(desired_color);
+        lv_obj_set_style_bg_color(left_eye, c, 0);
+        lv_obj_set_style_bg_color(right_eye, c, 0);
+    }
+
+    LocalMood display_mood = mood;
+    bool is_dozing = false;
+    bool is_bored = false;
+
+    if (mood == LocalMood::NEUTRAL && !has_expire) {
+        uint32_t idle_ms = now - interacted_at;
+        if (idle_ms < 25000U) {
+            idle_phase = IdlePhase::AWAKE;
+            next_idle_event_ms = interacted_at + 26000U;
+        } else if (idle_ms < 55000U) {
+            if (idle_phase == IdlePhase::SLEEPY || idle_phase == IdlePhase::DOZING) {
+                idle_phase = IdlePhase::AWAKE;
+            }
+            if (idle_phase == IdlePhase::AWAKE && static_cast<int32_t>(now - next_idle_event_ms) >= 0) {
+                if ((esp_random() % 2U) == 0U) {
+                    idle_phase = IdlePhase::CURIOUS_GLANCE;
+                    idle_phase_end_ms = now + 2500U + (esp_random() % 1500U);
+                    saccade_x = ((esp_random() % 2U) == 0U) ? -24.0f : 24.0f;
+                    saccade_y = static_cast<float>(static_cast<int32_t>(esp_random() % 11) - 5);
+                } else {
+                    idle_phase = IdlePhase::BORED;
+                    idle_phase_end_ms = now + 3500U + (esp_random() % 2000U);
+                    saccade_x = static_cast<float>(static_cast<int32_t>(esp_random() % 21) - 10);
+                    saccade_y = 4.0f;
+                }
+            } else if (idle_phase != IdlePhase::AWAKE && static_cast<int32_t>(now - idle_phase_end_ms) >= 0) {
+                idle_phase = IdlePhase::AWAKE;
+                next_idle_event_ms = now + 4500U + (esp_random() % 4500U);
+            }
+        } else if (idle_ms < 90000U) {
+            idle_phase = IdlePhase::SLEEPY;
+        } else {
+            if (idle_phase != IdlePhase::DOZING && idle_phase != IdlePhase::CURIOUS_GLANCE && idle_phase != IdlePhase::SLEEPY) {
+                idle_phase = IdlePhase::DOZING;
+                idle_phase_end_ms = now + 18000U + (esp_random() % 12000U);
+            } else if (idle_phase == IdlePhase::SLEEPY) {
+                idle_phase = IdlePhase::DOZING;
+                idle_phase_end_ms = now + 18000U + (esp_random() % 12000U);
+            } else if (static_cast<int32_t>(now - idle_phase_end_ms) >= 0) {
+                if (idle_phase == IdlePhase::DOZING) {
+                    idle_phase = IdlePhase::CURIOUS_GLANCE;
+                    idle_phase_end_ms = now + 3000U + (esp_random() % 1200U);
+                    saccade_x = ((esp_random() % 2U) == 0U) ? -22.0f : 22.0f;
+                    saccade_y = -4.0f;
+                } else {
+                    idle_phase = IdlePhase::DOZING;
+                    idle_phase_end_ms = now + 18000U + (esp_random() % 12000U);
+                }
+            }
+        }
+
+        if (idle_phase == IdlePhase::CURIOUS_GLANCE) {
+            display_mood = LocalMood::CURIOUS;
+        } else if (idle_phase == IdlePhase::BORED) {
+            is_bored = true;
+        } else if (idle_phase == IdlePhase::SLEEPY) {
+            display_mood = LocalMood::SLEEPY;
+        } else if (idle_phase == IdlePhase::DOZING) {
+            display_mood = LocalMood::SLEEPY;
+            is_dozing = true;
+        }
+    } else {
+        idle_phase = IdlePhase::AWAKE;
+    }
+
+    if (now >= next_saccade_ms) {
+        if (display_mood == LocalMood::NEUTRAL && !is_bored) {
+            uint32_t roll = esp_random() % 100U;
+            if (roll < 55U) {
+                saccade_x = static_cast<float>(static_cast<int32_t>(esp_random() % 53) - 26);
+                saccade_y = static_cast<float>(static_cast<int32_t>(esp_random() % 29) - 14);
+                next_saccade_ms = now + 1500U + (esp_random() % 2100U);
+            } else if (roll < 80U) {
+                saccade_x = 0.0f;
+                saccade_y = 0.0f;
+                next_saccade_ms = now + 1400U + (esp_random() % 1600U);
+            } else {
+                saccade_x = static_cast<float>(static_cast<int32_t>(esp_random() % 45) - 22);
+                saccade_y = static_cast<float>(static_cast<int32_t>(esp_random() % 21) - 10);
+                next_saccade_ms = now + 550U + (esp_random() % 350U);
+            }
+        } else if (display_mood == LocalMood::LISTENING || (display_mood == LocalMood::CURIOUS && idle_phase != IdlePhase::CURIOUS_GLANCE)) {
+            saccade_x = static_cast<float>(static_cast<int32_t>(esp_random() % 25) - 12);
+            saccade_y = static_cast<float>(static_cast<int32_t>(esp_random() % 15) - 7);
+            next_saccade_ms = now + 1400U + (esp_random() % 2000U);
+        } else if (idle_phase != IdlePhase::CURIOUS_GLANCE && !is_bored) {
+            saccade_x = 0.0f;
+            saccade_y = 0.0f;
+            next_saccade_ms = now + 1500U;
+        } else {
+            next_saccade_ms = now + 1200U;
+        }
+    }
+
+    if (!blinking && now >= next_blink_ms) {
+        blinking = true;
+        blink_start_ms = now;
+        if (double_blink_pending) {
+            double_blink_pending = false;
+            next_blink_ms = now + 2600U + (esp_random() % 3200U);
+        } else if (display_mood == LocalMood::SLEEPY || is_bored) {
+            next_blink_ms = now + 4500U + (esp_random() % 2000U);
+        } else if ((esp_random() % 100U) < 18U) {
+            double_blink_pending = true;
+            next_blink_ms = now + 280U;
+        } else {
+            next_blink_ms = now + 2600U + (esp_random() % 3200U);
+        }
+    }
+
+    float blink_scale = 1.0f;
+    if (blinking) {
+        uint32_t dt = now - blink_start_ms;
+        if (dt < 75)      blink_scale = 1.0f - (static_cast<float>(dt) / 75.0f) * 0.9f;
+        else if (dt < 150) blink_scale = 0.1f + (static_cast<float>(dt - 75) / 75.0f) * 0.9f;
+        else               blinking = false;
+    }
+
+    EyeGeometry tgt = target_geometry_for(display_mood, now);
+    if (is_bored) {
+        tgt.lh = 66; tgt.rh = 66;
+        tgt.lid_top_l = 22; tgt.lid_top_r = 22;
+        tgt.offset_y = 6;
+    } else if (is_dozing) {
+        float bob = 2.5f * sinf(now * 0.0022f);
+        tgt.lh = 18; tgt.rh = 18;
+        tgt.lid_top_l = 4; tgt.lid_top_r = 4;
+        tgt.offset_y = 10.0f + bob;
+        tgt.radius = 9;
+    } else if (display_mood == LocalMood::SLEEPY) {
+        tgt.offset_y += 3.0f * sinf(now * 0.0022f);
+    }
+
+    const float k = 0.22f;
+    cur_geo.lw           = lerp_f(cur_geo.lw, tgt.lw, k);
+    cur_geo.lh           = lerp_f(cur_geo.lh, tgt.lh, k);
+    cur_geo.rw           = lerp_f(cur_geo.rw, tgt.rw, k);
+    cur_geo.rh           = lerp_f(cur_geo.rh, tgt.rh, k);
+    cur_geo.offset_x     = lerp_f(cur_geo.offset_x, tgt.offset_x + saccade_x, k);
+    cur_geo.offset_y     = lerp_f(cur_geo.offset_y, tgt.offset_y + saccade_y, k);
+    cur_geo.lid_top_l    = lerp_f(cur_geo.lid_top_l, tgt.lid_top_l, k);
+    cur_geo.lid_top_r    = lerp_f(cur_geo.lid_top_r, tgt.lid_top_r, k);
+    cur_geo.brow_angle_l = lerp_f(cur_geo.brow_angle_l, tgt.brow_angle_l, k);
+    cur_geo.brow_angle_r = lerp_f(cur_geo.brow_angle_r, tgt.brow_angle_r, k);
+    cur_geo.cheek_lift   = lerp_f(cur_geo.cheek_lift, tgt.cheek_lift, k);
+    cur_geo.radius       = lerp_f(cur_geo.radius, tgt.radius, k);
+
+    const int cx = DISP_W / 2;
+    const int cy = DISP_H / 2;
+    const int eye_gap = static_cast<int>(42.0f * GAP_SCALE);
+
+    float turn = cur_geo.offset_x / 26.0f;
+    if (turn > 1.0f) turn = 1.0f;
+    if (turn < -1.0f) turn = -1.0f;
+    float l_persp = 1.0f - 0.07f * turn;
+    float r_persp = 1.0f + 0.07f * turn;
+
+    int lw = max(6, static_cast<int>(cur_geo.lw * EYE_SCALE * l_persp));
+    int lh = max(6, static_cast<int>(cur_geo.lh * EYE_SCALE * l_persp * blink_scale));
+    int rw = max(6, static_cast<int>(cur_geo.rw * EYE_SCALE * r_persp));
+    int rh = max(6, static_cast<int>(cur_geo.rh * EYE_SCALE * r_persp * blink_scale));
+
+    int off_x = static_cast<int>(cur_geo.offset_x * GAP_SCALE);
+    int off_y = static_cast<int>(cur_geo.offset_y * EYE_SCALE);
+    int lx = cx - eye_gap - lw / 2 + off_x;
+    int ly = cy - lh / 2 + off_y;
+    int rx = cx + eye_gap - rw / 2 + off_x;
+    int ry = cy - rh / 2 + off_y;
+
+    int rad = max(4, static_cast<int>(cur_geo.radius * EYE_SCALE));
+    lv_obj_set_pos(left_eye, lx, ly);
+    lv_obj_set_size(left_eye, lw, lh);
+    lv_obj_set_style_radius(left_eye, rad, 0);
+
+    lv_obj_set_pos(right_eye, rx, ry);
+    lv_obj_set_size(right_eye, rw, rh);
+    lv_obj_set_style_radius(right_eye, rad, 0);
+
+    int lid_pad_w = max(12, static_cast<int>(26.0f * EYE_SCALE));
+    int lid_pad_x = lid_pad_w / 2;
+    int lid_pad_y = max(6, static_cast<int>(10.0f * EYE_SCALE));
+
+    int lid_l_w = lw + lid_pad_w;
+    int lid_l_h = max(0, static_cast<int>(cur_geo.lid_top_l * EYE_SCALE));
+    lv_obj_set_pos(left_lid, lx - lid_pad_x, ly - lid_pad_y);
+    lv_obj_set_size(left_lid, lid_l_w, lid_l_h);
+    lv_obj_set_style_transform_pivot_x(left_lid, lid_l_w / 2, 0);
+    lv_obj_set_style_transform_pivot_y(left_lid, lid_l_h / 2, 0);
+    lv_obj_set_style_transform_angle(left_lid, static_cast<lv_coord_t>(cur_geo.brow_angle_l), 0);
+
+    int lid_r_w = rw + lid_pad_w;
+    int lid_r_h = max(0, static_cast<int>(cur_geo.lid_top_r * EYE_SCALE));
+    lv_obj_set_pos(right_lid, rx - lid_pad_x, ry - lid_pad_y);
+    lv_obj_set_size(right_lid, lid_r_w, lid_r_h);
+    lv_obj_set_style_transform_pivot_x(right_lid, lid_r_w / 2, 0);
+    lv_obj_set_style_transform_pivot_y(right_lid, lid_r_h / 2, 0);
+    lv_obj_set_style_transform_angle(right_lid, static_cast<lv_coord_t>(cur_geo.brow_angle_r), 0);
+
+    int cheek_pad_w = max(8, static_cast<int>(16.0f * EYE_SCALE));
+    int cheek_pad_x = cheek_pad_w / 2;
+    int cheek_d_l = lw + cheek_pad_w;
+    int cheek_d_r = rw + cheek_pad_w;
+    int lift = static_cast<int>(cur_geo.cheek_lift * EYE_SCALE);
+    lv_obj_set_pos(left_cheek, lx - cheek_pad_x, ly + lh + 2 - lift);
+    lv_obj_set_size(left_cheek, cheek_d_l, cheek_d_l);
+    lv_obj_set_pos(right_cheek, rx - cheek_pad_x, ry + rh + 2 - lift);
+    lv_obj_set_size(right_cheek, cheek_d_r, cheek_d_r);
+
+    lv_timer_handler();
+    update_leds(display_mood, now);
+}
+
+#else
+
+void local_eyes_init() {}
+void local_eyes_update() {}
+void local_eyes_set_mood(const char*, uint32_t) {}
+void local_eyes_set_color_hex(const char*) {}
+void local_eyes_handle_json(const char*, size_t) {}
+
+#endif

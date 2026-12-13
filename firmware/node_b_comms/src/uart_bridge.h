@@ -1,5 +1,6 @@
 #pragma once
 
+#include "local_eyes.h"
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <freertos/FreeRTOS.h>
@@ -12,12 +13,13 @@ inline void uart_bridge_init(uint32_t baud, int rx_pin, int tx_pin) {
     if (g_uart1_tx_mutex == nullptr) {
         g_uart1_tx_mutex = xSemaphoreCreateMutex();
     }
-    Serial1.begin(baud, SERIAL_8N1, rx_pin, tx_pin);
     Serial1.setRxBufferSize(1024);
+    Serial1.begin(baud, SERIAL_8N1, rx_pin, tx_pin);
 }
 
 inline void uart_send_json_line(const char* line, size_t len) {
     if (!line || len == 0) return;
+    local_eyes_handle_json(line, len);
     if (g_uart1_tx_mutex && xSemaphoreTake(g_uart1_tx_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
         Serial1.write(reinterpret_cast<const uint8_t*>(line), len);
         if (line[len - 1] != '\n') {

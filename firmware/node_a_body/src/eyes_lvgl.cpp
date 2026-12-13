@@ -28,7 +28,20 @@ portMUX_TYPE mood_mux = portMUX_INITIALIZER_UNLOCKED;
 volatile EyeMood target_mood = EyeMood::NEUTRAL;
 volatile uint32_t mood_expire_ms = 0;
 volatile uint32_t target_color_hex = DEFAULT_EYE_COLOR_HEX;
+volatile uint32_t last_interaction_ms = 0;
 uint32_t applied_color_hex = DEFAULT_EYE_COLOR_HEX;
+
+enum class IdlePhase : uint8_t {
+    AWAKE = 0,
+    CURIOUS_GLANCE,
+    BORED,
+    SLEEPY,
+    DOZING,
+};
+
+IdlePhase idle_phase = IdlePhase::AWAKE;
+uint32_t next_idle_event_ms = 26000;
+uint32_t idle_phase_end_ms = 0;
 
 struct EyeGeometry {
     float lw, lh;
@@ -44,6 +57,7 @@ EyeGeometry cur_geo = {64, 80, 64, 80, 0, 0, 0, 0, 0, 0, 0, 18};
 
 uint32_t next_blink_ms = 2500;
 bool blinking = false;
+bool double_blink_pending = false;
 uint32_t blink_start_ms = 0;
 
 uint32_t next_saccade_ms = 1800;
@@ -165,6 +179,7 @@ void eyes_init() {
 
     make_eye(left_eye, left_lid, left_cheek);
     make_eye(right_eye, right_lid, right_cheek);
+    last_interaction_ms = millis();
 }
 
 void eyes_set_mood(EyeMood mood, uint32_t duration_ms) {
@@ -172,6 +187,7 @@ void eyes_set_mood(EyeMood mood, uint32_t duration_ms) {
     portENTER_CRITICAL(&mood_mux);
     target_mood = mood;
     mood_expire_ms = (duration_ms > 0) ? (now + duration_ms) : 0;
+    last_interaction_ms = now;
     portEXIT_CRITICAL(&mood_mux);
 }
 
@@ -183,8 +199,10 @@ EyeMood eyes_get_mood() {
 }
 
 void eyes_set_color(uint32_t rgb_hex) {
+    uint32_t now = millis();
     portENTER_CRITICAL(&mood_mux);
     target_color_hex = rgb_hex;
+    last_interaction_ms = now;
     portEXIT_CRITICAL(&mood_mux);
 }
 
@@ -201,10 +219,13 @@ void eyes_update() {
     portENTER_CRITICAL(&mood_mux);
     EyeMood mood = target_mood;
     uint32_t desired_color = target_color_hex;
+    uint32_t interacted_at = last_interaction_ms;
+    bool has_expire = (mood_expire_ms > 0);
     if (mood_expire_ms > 0 && static_cast<int32_t>(now - mood_expire_ms) >= 0) {
         target_mood = EyeMood::NEUTRAL;
         mood = EyeMood::NEUTRAL;
         mood_expire_ms = 0;
+        has_expire = false;
     }
     portEXIT_CRITICAL(&mood_mux);
 
@@ -215,23 +236,113 @@ void eyes_update() {
         lv_obj_set_style_bg_color(right_eye, c, 0);
     }
 
-    // Periodic micro-saccades in calm moods
-    if (now >= next_saccade_ms) {
-        next_saccade_ms = now + 1500 + (esp_random() % 2500);
-        if (mood == EyeMood::NEUTRAL || mood == EyeMood::CURIOUS || mood == EyeMood::LISTENING) {
-            saccade_x = static_cast<float>(static_cast<int32_t>(esp_random() % 17) - 8);
-            saccade_y = static_cast<float>(static_cast<int32_t>(esp_random() % 11) - 5);
+    EyeMood display_mood = mood;
+    bool is_dozing = false;
+    bool is_bored = false;
+
+    if (mood == EyeMood::NEUTRAL && !has_expire) {
+        uint32_t idle_ms = now - interacted_at;
+        if (idle_ms < 25000U) {
+            idle_phase = IdlePhase::AWAKE;
+            next_idle_event_ms = interacted_at + 26000U;
+        } else if (idle_ms < 55000U) {
+            if (idle_phase == IdlePhase::SLEEPY || idle_phase == IdlePhase::DOZING) {
+                idle_phase = IdlePhase::AWAKE;
+            }
+            if (idle_phase == IdlePhase::AWAKE && static_cast<int32_t>(now - next_idle_event_ms) >= 0) {
+                if ((esp_random() % 2U) == 0U) {
+                    idle_phase = IdlePhase::CURIOUS_GLANCE;
+                    idle_phase_end_ms = now + 2500U + (esp_random() % 1500U);
+                    saccade_x = ((esp_random() % 2U) == 0U) ? -24.0f : 24.0f;
+                    saccade_y = static_cast<float>(static_cast<int32_t>(esp_random() % 11) - 5);
+                } else {
+                    idle_phase = IdlePhase::BORED;
+                    idle_phase_end_ms = now + 3500U + (esp_random() % 2000U);
+                    saccade_x = static_cast<float>(static_cast<int32_t>(esp_random() % 21) - 10);
+                    saccade_y = 4.0f;
+                }
+            } else if (idle_phase != IdlePhase::AWAKE && static_cast<int32_t>(now - idle_phase_end_ms) >= 0) {
+                idle_phase = IdlePhase::AWAKE;
+                next_idle_event_ms = now + 4500U + (esp_random() % 4500U);
+            }
+        } else if (idle_ms < 90000U) {
+            idle_phase = IdlePhase::SLEEPY;
         } else {
+            if (idle_phase != IdlePhase::DOZING && idle_phase != IdlePhase::CURIOUS_GLANCE) {
+                idle_phase = IdlePhase::DOZING;
+                idle_phase_end_ms = now + 18000U + (esp_random() % 12000U);
+            } else if (static_cast<int32_t>(now - idle_phase_end_ms) >= 0) {
+                if (idle_phase == IdlePhase::DOZING) {
+                    idle_phase = IdlePhase::CURIOUS_GLANCE;
+                    idle_phase_end_ms = now + 3000U + (esp_random() % 1200U);
+                    saccade_x = ((esp_random() % 2U) == 0U) ? -22.0f : 22.0f;
+                    saccade_y = -4.0f;
+                } else {
+                    idle_phase = IdlePhase::DOZING;
+                    idle_phase_end_ms = now + 18000U + (esp_random() % 12000U);
+                }
+            }
+        }
+
+        if (idle_phase == IdlePhase::CURIOUS_GLANCE) {
+            display_mood = EyeMood::CURIOUS;
+        } else if (idle_phase == IdlePhase::BORED) {
+            is_bored = true;
+        } else if (idle_phase == IdlePhase::SLEEPY) {
+            display_mood = EyeMood::SLEEPY;
+        } else if (idle_phase == IdlePhase::DOZING) {
+            display_mood = EyeMood::SLEEPY;
+            is_dozing = true;
+        }
+    } else {
+        idle_phase = IdlePhase::AWAKE;
+    }
+
+    // Periodic expressive glances in calm moods
+    if (now >= next_saccade_ms) {
+        if (display_mood == EyeMood::NEUTRAL && !is_bored) {
+            uint32_t roll = esp_random() % 100U;
+            if (roll < 55U) {
+                saccade_x = static_cast<float>(static_cast<int32_t>(esp_random() % 53) - 26);
+                saccade_y = static_cast<float>(static_cast<int32_t>(esp_random() % 29) - 14);
+                next_saccade_ms = now + 1500U + (esp_random() % 2100U);
+            } else if (roll < 80U) {
+                saccade_x = 0.0f;
+                saccade_y = 0.0f;
+                next_saccade_ms = now + 1400U + (esp_random() % 1600U);
+            } else {
+                saccade_x = static_cast<float>(static_cast<int32_t>(esp_random() % 45) - 22);
+                saccade_y = static_cast<float>(static_cast<int32_t>(esp_random() % 21) - 10);
+                next_saccade_ms = now + 550U + (esp_random() % 350U);
+            }
+        } else if (display_mood == EyeMood::LISTENING || (display_mood == EyeMood::CURIOUS && idle_phase != IdlePhase::CURIOUS_GLANCE)) {
+            saccade_x = static_cast<float>(static_cast<int32_t>(esp_random() % 25) - 12);
+            saccade_y = static_cast<float>(static_cast<int32_t>(esp_random() % 15) - 7);
+            next_saccade_ms = now + 1400U + (esp_random() % 2000U);
+        } else if (idle_phase != IdlePhase::CURIOUS_GLANCE && !is_bored) {
             saccade_x = 0.0f;
             saccade_y = 0.0f;
+            next_saccade_ms = now + 1500U;
+        } else {
+            next_saccade_ms = now + 1200U;
         }
     }
 
-    // Periodic natural blink
+    // Periodic natural blink (with occasional double-blink)
     if (!blinking && now >= next_blink_ms) {
         blinking = true;
         blink_start_ms = now;
-        next_blink_ms = now + 2600 + (esp_random() % 3200);
+        if (double_blink_pending) {
+            double_blink_pending = false;
+            next_blink_ms = now + 2600U + (esp_random() % 3200U);
+        } else if (display_mood == EyeMood::SLEEPY || is_bored) {
+            next_blink_ms = now + 4500U + (esp_random() % 2000U);
+        } else if ((esp_random() % 100U) < 18U) {
+            double_blink_pending = true;
+            next_blink_ms = now + 280U;
+        } else {
+            next_blink_ms = now + 2600U + (esp_random() % 3200U);
+        }
     }
 
     float blink_scale = 1.0f;
@@ -246,7 +357,21 @@ void eyes_update() {
         }
     }
 
-    EyeGeometry tgt = target_geometry_for(mood, now);
+    EyeGeometry tgt = target_geometry_for(display_mood, now);
+    if (is_bored) {
+        tgt.lh = 66; tgt.rh = 66;
+        tgt.lid_top_l = 22; tgt.lid_top_r = 22;
+        tgt.offset_y = 6;
+    } else if (is_dozing) {
+        float bob = 2.5f * sinf(now * 0.0022f);
+        tgt.lh = 18; tgt.rh = 18;
+        tgt.lid_top_l = 4; tgt.lid_top_r = 4;
+        tgt.offset_y = 10.0f + bob;
+        tgt.radius = 9;
+    } else if (display_mood == EyeMood::SLEEPY) {
+        tgt.offset_y += 3.0f * sinf(now * 0.0022f);
+    }
+
     const float k = 0.22f;
     cur_geo.lw           = lerp_f(cur_geo.lw, tgt.lw, k);
     cur_geo.lh           = lerp_f(cur_geo.lh, tgt.lh, k);
@@ -265,10 +390,16 @@ void eyes_update() {
     const int cy = DISPLAY_HEIGHT / 2;
     const int eye_gap = 42;
 
-    int lw = static_cast<int>(cur_geo.lw);
-    int lh = max(6, static_cast<int>(cur_geo.lh * blink_scale));
-    int rw = static_cast<int>(cur_geo.rw);
-    int rh = max(6, static_cast<int>(cur_geo.rh * blink_scale));
+    float turn = cur_geo.offset_x / 26.0f;
+    if (turn > 1.0f) turn = 1.0f;
+    if (turn < -1.0f) turn = -1.0f;
+    float l_persp = 1.0f - 0.07f * turn;
+    float r_persp = 1.0f + 0.07f * turn;
+
+    int lw = max(6, static_cast<int>(cur_geo.lw * l_persp));
+    int lh = max(6, static_cast<int>(cur_geo.lh * l_persp * blink_scale));
+    int rw = max(6, static_cast<int>(cur_geo.rw * r_persp));
+    int rh = max(6, static_cast<int>(cur_geo.rh * r_persp * blink_scale));
 
     int lx = cx - eye_gap - lw / 2 + static_cast<int>(cur_geo.offset_x);
     int ly = cy - lh / 2 + static_cast<int>(cur_geo.offset_y);

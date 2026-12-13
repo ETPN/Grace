@@ -128,7 +128,8 @@ summary{cursor:pointer;font-size:12px;color:var(--m)}
         </details>
       </div>
       <div id="relay-box" class="hid" style="display:grid;gap:8px">
-        <label>PC Companion Address<input id="rhost" placeholder="192.168.1.100"/></label>
+        <p class="sub">Start Grace Companion on your PC (<code>Start Grace Companion.bat</code> or <code>python relay/server.py</code>) and enter the PC IP it prints below.</p>
+        <label>PC Companion Address<input id="rhost" placeholder="192.168.10.97" oninput="syncHubIp(this.value)"/></label>
         <details><summary>Port (default 8765)</summary>
           <label style="margin-top:6px">WebSocket Port<input id="rport" type="number" value="8765"/></label>
         </details>
@@ -162,7 +163,19 @@ summary{cursor:pointer;font-size:12px;color:var(--m)}
       </div>
 
       <div id="mus-companion" style="display:grid;gap:10px">
-        <p class="sub">Sign in with your account on your Companion Hub, or pick a free option below.</p>
+        <div class="recap">
+          <div class="bw"><strong>Companion Hub Required for Account Login</strong><span id="hub-st" class="tag">Not connected</span></div>
+          <ol class="sub" style="margin:0;padding-left:18px;display:grid;gap:2px">
+            <li>Connect Grace to your home Wi-Fi first (finish Step 5 if still on <strong>Grace-Setup</strong>).</li>
+            <li>Start <strong>Grace Companion</strong> on your PC (<code>Start Grace Companion.bat</code>).</li>
+            <li>Enter your PC's IP below &amp; tap <strong>Check Hub</strong> (or switch to <strong>Free Radio &amp; Bluetooth</strong> above for no-PC mode).</li>
+          </ol>
+          <div class="r">
+            <input id="hub-ip" placeholder="PC IP (e.g. 192.168.10.97)" style="flex:1;min-width:150px" oninput="syncHubIp(this.value)"/>
+            <button onclick="checkHub()">Check Hub</button>
+          </div>
+          <div id="hub-msg" class="msg"></div>
+        </div>
         <button class="ch sel" id="ms-ytmusic" onclick="pickMus('ytmusic')"><strong>YouTube Premium / YT Music</strong><span>Source: music.youtube.com &middot; Ad-free with Premium (free tier may show ads on PC)</span></button>
         <button class="ch" id="ms-spotify" onclick="pickMus('spotify')"><strong>Spotify</strong><span>Source: open.spotify.com &middot; Ad-free with Premium; ads occur on Spotify Free</span></button>
         <button class="ch" id="ms-pandora" onclick="pickMus('pandora')"><strong>Pandora</strong><span>Source: pandora.com &middot; Ads occur on Pandora Free; Plus/Premium removes ads</span></button>
@@ -362,13 +375,55 @@ function showMusTab(t){
   document.getElementById("mus-standalone").classList.toggle("hid",isHub);
   syncMusUi();
 }
-let hubYtTimer=null;
-function hubBase(){return "http://"+(document.getElementById("rhost").value.trim()||"192.168.1.100")+":8080";}
-async function startHubYtLogin(){
-  const msg=document.getElementById("nb-yt-msg");msg.textContent="Contacting Companion Hub...";
+let hubYtTimer=null,isApMode=false;
+function syncHubIp(v){
+  document.getElementById("rhost").value=v;
+  const hi=document.getElementById("hub-ip");
+  if(hi&&hi.value!==v)hi.value=v;
+}
+function hubBase(){
+  const h=document.getElementById("rhost").value.trim();
+  return h?"http://"+h+":8080":"";
+}
+async function fetchJsonTimeout(url,opts,ms=3000){
+  const ac=new AbortController();
+  const id=setTimeout(()=>ac.abort(),ms);
+  try{const r=await fetch(url,{...opts,signal:ac.signal});return await r.json();}
+  finally{clearTimeout(id);}
+}
+async function checkHub(){
+  const st=document.getElementById("hub-st"),msg=document.getElementById("hub-msg");
+  if(isApMode){st.textContent="Wi-Fi needed";st.style.color="var(--wn)";msg.textContent="Finish Step 5 so Grace joins your Wi-Fi first, then check again.";return;}
+  const base=hubBase();
+  if(!base){st.textContent="Enter PC IP";st.style.color="var(--wn)";msg.textContent="Enter your PC's IP address (printed by Start Grace Companion.bat).";return;}
+  st.textContent="Checking...";st.style.color="var(--mu)";msg.textContent="";
   try{
-    const r=await fetch(hubBase()+"/api/music/auth/ytmusic/start",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
-    const d=await r.json();
+    const d=await fetchJsonTimeout(base+"/api/music/auth/status",{});
+    if(d.error)throw new Error(d.error);
+    st.textContent="Connected";st.style.color="var(--ok)";
+    msg.textContent="Companion Hub is online at "+base+".";
+    if(d.ytmusic_connected){
+      ytAuthOk=true;
+      document.getElementById("nb-yt-out").classList.add("hid");
+      document.getElementById("nb-yt-pend").classList.add("hid");
+      document.getElementById("nb-yt-in").classList.remove("hid");
+      document.getElementById("nb-yt-badge").textContent="Signed in";
+      syncMusUi();
+    }
+    if(d.spotify_connected){spAuthOk=true;syncMusUi();}
+  }catch(e){
+    st.textContent="Offline";st.style.color="var(--wn)";
+    msg.textContent="Could not reach "+base+". Make sure Start Grace Companion.bat is running on that PC.";
+  }
+}
+async function startHubYtLogin(){
+  const msg=document.getElementById("nb-yt-msg");
+  if(isApMode){msg.textContent="Finish Step 5 so Grace joins your Wi-Fi first, then sign in at http://grace.local or your Companion Hub.";return;}
+  const base=hubBase();
+  if(!base){msg.textContent="Enter your PC's IP above and tap Check Hub first (after starting Start Grace Companion on your PC).";return;}
+  msg.textContent="Contacting Companion Hub...";
+  try{
+    const d=await fetchJsonTimeout(base+"/api/music/auth/ytmusic/start",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
     if(d.error){msg.textContent=d.error;return;}
     msg.textContent="";
     document.getElementById("nb-yt-out").classList.add("hid");
@@ -377,7 +432,7 @@ async function startHubYtLogin(){
     document.getElementById("nb-yt-url").href=d.verification_url||"https://www.google.com/device";
     if(hubYtTimer)clearInterval(hubYtTimer);
     hubYtTimer=setInterval(async()=>{
-      const p=await (await fetch(hubBase()+"/api/music/auth/ytmusic/poll",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"})).json();
+      const p=await fetchJsonTimeout(base+"/api/music/auth/ytmusic/poll",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
       if(p.status==="connected"){
         clearInterval(hubYtTimer);hubYtTimer=null;ytAuthOk=true;
         document.getElementById("nb-yt-pend").classList.add("hid");
@@ -386,16 +441,20 @@ async function startHubYtLogin(){
         syncMusUi();
       }
     },Math.max(2000,(d.interval||5)*1000));
-  }catch(e){msg.textContent="Connect Grace to Wi-Fi & run Companion Hub ("+hubBase()+") first.";}
+  }catch(e){msg.textContent="Could not reach Companion Hub ("+base+"). Follow steps 1-3 above and tap Check Hub.";}
 }
 async function startHubSpLogin(){
-  const msg=document.getElementById("nb-sp-msg");msg.textContent="Opening Spotify...";
+  const msg=document.getElementById("nb-sp-msg");
+  if(isApMode){msg.textContent="Finish Step 5 so Grace joins your Wi-Fi first, then sign in at http://grace.local or your Companion Hub.";return;}
+  const base=hubBase();
+  if(!base){msg.textContent="Enter your PC's IP above and tap Check Hub first (after starting Start Grace Companion on your PC).";return;}
+  msg.textContent="Opening Spotify...";
   try{
-    const d=await (await fetch(hubBase()+"/api/music/auth/spotify/start",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"})).json();
+    const d=await fetchJsonTimeout(base+"/api/music/auth/spotify/start",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
     if(d.error){msg.textContent=d.error;return;}
     if(d.auth_url)window.open(d.auth_url,"_blank");
     msg.textContent="";
-  }catch(e){msg.textContent="Connect Grace to Wi-Fi & run Companion Hub ("+hubBase()+") first.";}
+  }catch(e){msg.textContent="Could not reach Companion Hub ("+base+"). Follow steps 1-3 above and tap Check Hub.";}
 }
 async function disconnectHubAuth(svc){
   try{await fetch(hubBase()+"/api/music/auth/"+svc+"/disconnect",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});}catch(e){}
@@ -439,6 +498,7 @@ async function loadCfg(){
   document.getElementById("ssid").value=c.wifi_ssid||"";showPw();
   document.getElementById("pwtag").textContent=c.wifi_pass_set?"(saved)":"";
   document.getElementById("rhost").value=c.relay_host||"";
+  document.getElementById("hub-ip").value=c.relay_host||"";
   document.getElementById("rport").value=c.relay_port||8765;
   document.getElementById("aprov").value=c.ai_provider||"gemini";
   document.getElementById("aurl").value=c.ai_base_url||"https://generativelanguage.googleapis.com/v1beta/openai";
@@ -494,6 +554,7 @@ function battPct(v){
 async function loadStatus(){
   try{
     const s=await (await fetch("/api/status")).json();
+    isApMode=!!s.ap_mode;
     document.getElementById("st").textContent=s.ap_mode?"Setup Needed":"Connected";
     document.getElementById("sub").textContent=`IP: ${s.ip}`;
     const v=Number(s.vbat||0);
@@ -692,6 +753,7 @@ void setup_portal_init() {
 
     if (!cfg.wifi_ssid.isEmpty()) {
         WiFi.mode(WIFI_STA);
+        WiFi.setHostname("grace");
         WiFi.begin(cfg.wifi_ssid.c_str(), cfg.wifi_pass.c_str());
         uint32_t start = millis();
         while (WiFi.status() != WL_CONNECTED && (millis() - start) < 12000) {
@@ -708,6 +770,7 @@ void setup_portal_init() {
     } else {
         ap_active = false;
         MDNS.begin("grace");
+        MDNS.addService("http", "tcp", 80);
     }
 
     server.on("/", HTTP_GET, handle_root);
