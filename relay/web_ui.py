@@ -448,7 +448,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
               </div>
               <div class="perf-card">
                 <div class="between"><span class="sub">Chip Temp</span><span class="sub" id="perf-temp-f">— &deg;F</span></div>
-                <div class="perf-val" id="perf-temp">— &deg;C</span>
+                <div class="perf-val" id="perf-temp">— &deg;C</div>
                 <div class="pbar"><span id="perf-temp-bar" style="width:0%;background:var(--ok)"></span></div>
                 <svg class="spark" viewBox="0 0 120 28" preserveAspectRatio="none"><polyline id="spark-temp" fill="none" stroke="#f59e0b" stroke-width="1.8" points=""/></svg>
               </div>
@@ -856,6 +856,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         }
         if (s.perf && s.perf.t === "perf") {
           renderPerf(s.perf, s.perf_history || [], "WebSocket Live");
+        } else if (document.getElementById("perf-src").textContent === "WebSocket Live") {
+          document.getElementById("perf-src").textContent = "Offline";
         }
       } catch (e) {}
     }
@@ -970,6 +972,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 </html>
 """
 
+_DASHBOARD_HTML_BYTES = DASHBOARD_HTML.encode("utf-8")
+
 
 def _http_response(status: int, reason: str, content_type: str, body: bytes) -> bytes:
     header = (
@@ -1027,7 +1031,7 @@ async def _handle_http_client(
         if method == "OPTIONS":
             writer.write(_http_response(204, "No Content", "text/plain", b""))
         elif method == "GET" and path == "/":
-            writer.write(_http_response(200, "OK", "text/html; charset=utf-8", DASHBOARD_HTML.encode("utf-8")))
+            writer.write(_http_response(200, "OK", "text/html; charset=utf-8", _DASHBOARD_HTML_BYTES))
         elif method == "GET" and path == "/api/status":
             writer.write(_json_response(200, "OK", relay.get_status()))
         elif method == "GET" and path == "/api/config":

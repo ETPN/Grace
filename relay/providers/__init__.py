@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import os
-from collections.abc import AsyncIterator, Callable
+from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
-from typing import Any
 
 from .anthropic_api import anthropic_factory
 from .base import AIProvider, AudioChunkEvent, ProviderEvent, TextReplyEvent, ToolCallEvent

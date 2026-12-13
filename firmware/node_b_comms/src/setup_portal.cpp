@@ -33,7 +33,7 @@ const char PORTAL_HTML[] PROGMEM = R"rawliteral(<!DOCTYPE html>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
 <title>Grace Setup</title>
 <style>
-:root{color-scheme:dark;--bg:#0b0f14;--card:#131a22;--b:#233040;--fg:#e6edf3;--m:#8b9bb0;--a:#00e5ff;--ok:#22c55e}
+:root{color-scheme:dark;--bg:#0b0f14;--card:#131a22;--b:#233040;--fg:#e6edf3;--m:#8b9bb0;--a:#00e5ff;--ok:#22c55e;--wn:#f59e0b}
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg);padding:14px;font-size:14px}
 .w{max-width:600px;margin:0 auto;display:grid;gap:14px}
 .c{background:var(--card);border:1px solid var(--b);border-radius:14px;padding:16px;display:grid;gap:12px}
@@ -421,7 +421,7 @@ async function checkHub(){
   if(isApMode){st.textContent="Wi-Fi needed";st.style.color="var(--wn)";msg.textContent="Finish Step 5 so Grace joins your Wi-Fi first, then check again.";return;}
   const base=hubBase();
   if(!base){st.textContent="Enter PC IP";st.style.color="var(--wn)";msg.textContent="Enter your PC's IP address (printed by Start Grace Companion.bat).";return;}
-  st.textContent="Checking...";st.style.color="var(--mu)";msg.textContent="";
+  st.textContent="Checking...";st.style.color="var(--m)";msg.textContent="";
   try{
     const d=await fetchJsonTimeout(base+"/api/music/auth/status",{});
     if(d.error)throw new Error(d.error);

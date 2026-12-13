@@ -10,8 +10,6 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 import sys
 from typing import Any
-import urllib.error
-import urllib.request
 
 import pytest
 import websockets

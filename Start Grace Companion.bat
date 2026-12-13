@@ -11,6 +11,22 @@ if exist "%SCRIPT_DIR%\relay\server.py" (
     set "APP_DIR=%LOCALAPPDATA%\GraceCompanion"
 )
 
+for /f "usebackq delims=" %%i in (`powershell -NoProfile -Command "(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceAlias -notmatch 'Loopback|vEthernet' -and $_.IPAddress -notlike '169.254.*' } | Select-Object -First 1 -ExpandProperty IPAddress)"`) do set "LAN_IP=%%i"
+if "%LAN_IP%"=="" set "LAN_IP=<your-PC-IP>"
+
+powershell -NoProfile -Command "try { $r = Invoke-WebRequest -Uri 'http://127.0.0.1:8080/api/status' -UseBasicParsing -TimeoutSec 1; exit 0 } catch { exit 1 }" >nul 2>&1
+if %errorlevel%==0 (
+    echo ========================================================
+    echo   Grace Companion Hub is already running!
+    echo ========================================================
+    echo   Opening Dashboard:         http://localhost:8080
+    echo   Enter this IP in Grace:    %LAN_IP%
+    echo ========================================================
+    start "" "http://localhost:8080"
+    timeout /t 3 >nul
+    exit /b 0
+)
+
 if not exist "%APP_DIR%\relay\server.py" (
     echo ========================================================
     echo   First-Time Setup: Grace Companion
@@ -76,22 +92,6 @@ if not exist "%APP_DIR%\.venv\.grace_deps_ok" (
         exit /b 1
     )
     echo ok>"%APP_DIR%\.venv\.grace_deps_ok"
-)
-
-for /f "usebackq delims=" %%i in (`powershell -NoProfile -Command "(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceAlias -notmatch 'Loopback|vEthernet' -and $_.IPAddress -notlike '169.254.*' } | Select-Object -First 1 -ExpandProperty IPAddress)"`) do set "LAN_IP=%%i"
-if "%LAN_IP%"=="" set "LAN_IP=<your-PC-IP>"
-
-powershell -NoProfile -Command "try { $r = Invoke-WebRequest -Uri 'http://127.0.0.1:8080/api/status' -UseBasicParsing -TimeoutSec 1; exit 0 } catch { exit 1 }" >nul 2>&1
-if %errorlevel%==0 (
-    echo ========================================================
-    echo   Grace Companion Hub is already running!
-    echo ========================================================
-    echo   Opening Dashboard:         http://localhost:8080
-    echo   Enter this IP in Grace:    %LAN_IP%
-    echo ========================================================
-    start "" "http://localhost:8080"
-    timeout /t 3 >nul
-    exit /b 0
 )
 
 echo ========================================================

@@ -75,6 +75,13 @@ lv_obj_t* heart_r[3]  = {};
 lv_obj_t* chev_bars[4] = {};
 lv_obj_t* caption_label = nullptr;
 
+struct ObjGeomCache {
+    int16_t x = 0, y = 0, w = -1, h = -1, rad = -1, angle = 32767;
+};
+ObjGeomCache gc_eye_l, gc_eye_r, gc_lid_l, gc_lid_r, gc_cheek_l, gc_cheek_r;
+ObjGeomCache gc_heart_l[3], gc_heart_r[3], gc_chev[4];
+uint32_t last_led_ms = 0;
+
 portMUX_TYPE mood_mux = portMUX_INITIALIZER_UNLOCKED;
 volatile LocalMood target_mood = LocalMood::NEUTRAL;
 volatile uint32_t mood_expire_ms = 0;
@@ -378,36 +385,50 @@ void set_hidden(lv_obj_t* obj, bool hide) {
     }
 }
 
-void place_heart(lv_obj_t* parts[3], int hx, int hy, int s) {
+void set_obj_geom(lv_obj_t* obj, ObjGeomCache& c, int x, int y, int w, int h, int rad, int angle = 32767) {
+    if (!obj) return;
+    if (x != c.x || y != c.y) {
+        lv_obj_set_pos(obj, x, y);
+        c.x = static_cast<int16_t>(x);
+        c.y = static_cast<int16_t>(y);
+    }
+    bool resized = (w != c.w || h != c.h);
+    if (resized) {
+        lv_obj_set_size(obj, w, h);
+        c.w = static_cast<int16_t>(w);
+        c.h = static_cast<int16_t>(h);
+    }
+    if (rad >= 0 && rad != c.rad) {
+        lv_obj_set_style_radius(obj, rad, 0);
+        c.rad = static_cast<int16_t>(rad);
+    }
+    if (angle != 32767 && (resized || angle != c.angle)) {
+        lv_obj_set_style_transform_pivot_x(obj, w / 2, 0);
+        lv_obj_set_style_transform_pivot_y(obj, h / 2, 0);
+        lv_obj_set_style_transform_angle(obj, static_cast<lv_coord_t>(angle), 0);
+        c.angle = static_cast<int16_t>(angle);
+    }
+}
+
+void place_heart(lv_obj_t* parts[3], ObjGeomCache cache[3], int hx, int hy, int s) {
     s = max(12, s & ~1);
-    lv_obj_set_pos(parts[0], hx - s / 2, hy - s / 2);
-    lv_obj_set_size(parts[0], s, s);
-    lv_obj_set_style_radius(parts[0], max(2, s / 10), 0);
-    lv_obj_set_style_transform_pivot_x(parts[0], s / 2, 0);
-    lv_obj_set_style_transform_pivot_y(parts[0], s / 2, 0);
-    lv_obj_set_style_transform_angle(parts[0], 450, 0);
+    set_obj_geom(parts[0], cache[0], hx - s / 2, hy - s / 2, s, s, max(2, s / 10), 450);
 
     int dx = static_cast<int>(roundf(0.36f * s));
     int dy = static_cast<int>(roundf(0.34f * s));
-    lv_obj_set_pos(parts[1], hx - dx - s / 2, hy - dy - s / 2);
-    lv_obj_set_size(parts[1], s, s);
-    lv_obj_set_style_radius(parts[1], LV_RADIUS_CIRCLE, 0);
-
-    lv_obj_set_pos(parts[2], hx + dx - s / 2, hy - dy - s / 2);
-    lv_obj_set_size(parts[2], s, s);
-    lv_obj_set_style_radius(parts[2], LV_RADIUS_CIRCLE, 0);
+    set_obj_geom(parts[1], cache[1], hx - dx - s / 2, hy - dy - s / 2, s, s, LV_RADIUS_CIRCLE);
+    set_obj_geom(parts[2], cache[2], hx + dx - s / 2, hy - dy - s / 2, s, s, LV_RADIUS_CIRCLE);
 }
 
-void place_bar(lv_obj_t* bar, int bx, int by, int w, int t, int16_t angle_tenths) {
-    lv_obj_set_pos(bar, bx - w / 2, by - t / 2);
-    lv_obj_set_size(bar, w, t);
-    lv_obj_set_style_radius(bar, t / 2, 0);
-    lv_obj_set_style_transform_pivot_x(bar, w / 2, 0);
-    lv_obj_set_style_transform_pivot_y(bar, t / 2, 0);
-    lv_obj_set_style_transform_angle(bar, angle_tenths, 0);
+void place_bar(lv_obj_t* bar, ObjGeomCache& cache, int bx, int by, int w, int t, int16_t angle_tenths) {
+    set_obj_geom(bar, cache, bx - w / 2, by - t / 2, w, t, t / 2, angle_tenths);
 }
 
 void update_leds(LocalMood mood, uint32_t now_ms) {
+    if (now_ms - last_led_ms < 33U) {
+        return;
+    }
+    last_led_ms = now_ms;
     uint8_t ob_r = 0, ob_g = 0, ob_b = 0;
     for (int i = 0; i < MOOD_LED_COUNT; ++i) {
         uint8_t r = 0, g = 0, b = 0;
@@ -1010,8 +1031,8 @@ void local_eyes_update() {
         float beat = 1.0f + 0.16f * (b1 + b2);
         int s = max(12, static_cast<int>(38.0f * EYE_SCALE * cap_scale * beat) & ~1);
         int hy = cy + static_cast<int>((-4.0f - 24.0f * caption_lift) * EYE_SCALE) + static_cast<int>(s * 0.10f);
-        place_heart(heart_l, cx - eye_gap, hy, s);
-        place_heart(heart_r, cx + eye_gap, hy, s);
+        place_heart(heart_l, gc_heart_l, cx - eye_gap, hy, s);
+        place_heart(heart_r, gc_heart_r, cx + eye_gap, hy, s);
     } else if (show_chevs) {
         float jx = 2.5f * sinf(now * 0.055f);
         float jy = 1.4f * cosf(now * 0.043f);
@@ -1023,10 +1044,10 @@ void local_eyes_update() {
         int by = cy + static_cast<int>((jy - 24.0f * caption_lift) * EYE_SCALE);
         int lcx = cx - eye_gap + static_cast<int>(jx * GAP_SCALE);
         int rcx = cx + eye_gap + static_cast<int>(jx * GAP_SCALE);
-        place_bar(chev_bars[0], lcx, by - dy_bar, bar_w, bar_t,  300);
-        place_bar(chev_bars[1], lcx, by + dy_bar, bar_w, bar_t, -300);
-        place_bar(chev_bars[2], rcx, by - dy_bar, bar_w, bar_t, -300);
-        place_bar(chev_bars[3], rcx, by + dy_bar, bar_w, bar_t,  300);
+        place_bar(chev_bars[0], gc_chev[0], lcx, by - dy_bar, bar_w, bar_t,  300);
+        place_bar(chev_bars[1], gc_chev[1], lcx, by + dy_bar, bar_w, bar_t, -300);
+        place_bar(chev_bars[2], gc_chev[2], rcx, by - dy_bar, bar_w, bar_t, -300);
+        place_bar(chev_bars[3], gc_chev[3], rcx, by + dy_bar, bar_w, bar_t,  300);
     } else {
         float turn = cur_geo.offset_x / 26.0f;
         if (turn > 1.0f) turn = 1.0f;
@@ -1047,13 +1068,8 @@ void local_eyes_update() {
         int ry = cy - rh / 2 + off_y;
 
         int rad = max(4, static_cast<int>(cur_geo.radius * EYE_SCALE));
-        lv_obj_set_pos(left_eye, lx, ly);
-        lv_obj_set_size(left_eye, lw, lh);
-        lv_obj_set_style_radius(left_eye, rad, 0);
-
-        lv_obj_set_pos(right_eye, rx, ry);
-        lv_obj_set_size(right_eye, rw, rh);
-        lv_obj_set_style_radius(right_eye, rad, 0);
+        set_obj_geom(left_eye, gc_eye_l, lx, ly, lw, lh, rad);
+        set_obj_geom(right_eye, gc_eye_r, rx, ry, rw, rh, rad);
 
         int lid_pad_w = max(12, static_cast<int>(26.0f * EYE_SCALE));
         int lid_pad_x = lid_pad_w / 2;
@@ -1061,29 +1077,19 @@ void local_eyes_update() {
 
         int lid_l_w = lw + lid_pad_w;
         int lid_l_h = max(0, static_cast<int>(cur_geo.lid_top_l * EYE_SCALE));
-        lv_obj_set_pos(left_lid, lx - lid_pad_x, ly - lid_pad_y);
-        lv_obj_set_size(left_lid, lid_l_w, lid_l_h);
-        lv_obj_set_style_transform_pivot_x(left_lid, lid_l_w / 2, 0);
-        lv_obj_set_style_transform_pivot_y(left_lid, lid_l_h / 2, 0);
-        lv_obj_set_style_transform_angle(left_lid, static_cast<lv_coord_t>(cur_geo.brow_angle_l), 0);
+        set_obj_geom(left_lid, gc_lid_l, lx - lid_pad_x, ly - lid_pad_y, lid_l_w, lid_l_h, -1, static_cast<int>(cur_geo.brow_angle_l));
 
         int lid_r_w = rw + lid_pad_w;
         int lid_r_h = max(0, static_cast<int>(cur_geo.lid_top_r * EYE_SCALE));
-        lv_obj_set_pos(right_lid, rx - lid_pad_x, ry - lid_pad_y);
-        lv_obj_set_size(right_lid, lid_r_w, lid_r_h);
-        lv_obj_set_style_transform_pivot_x(right_lid, lid_r_w / 2, 0);
-        lv_obj_set_style_transform_pivot_y(right_lid, lid_r_h / 2, 0);
-        lv_obj_set_style_transform_angle(right_lid, static_cast<lv_coord_t>(cur_geo.brow_angle_r), 0);
+        set_obj_geom(right_lid, gc_lid_r, rx - lid_pad_x, ry - lid_pad_y, lid_r_w, lid_r_h, -1, static_cast<int>(cur_geo.brow_angle_r));
 
         int cheek_pad_w = max(8, static_cast<int>(16.0f * EYE_SCALE));
         int cheek_pad_x = cheek_pad_w / 2;
         int cheek_d_l = lw + cheek_pad_w;
         int cheek_d_r = rw + cheek_pad_w;
         int lift = static_cast<int>(cur_geo.cheek_lift * EYE_SCALE);
-        lv_obj_set_pos(left_cheek, lx - cheek_pad_x, ly + lh + 2 - lift);
-        lv_obj_set_size(left_cheek, cheek_d_l, cheek_d_l);
-        lv_obj_set_pos(right_cheek, rx - cheek_pad_x, ry + rh + 2 - lift);
-        lv_obj_set_size(right_cheek, cheek_d_r, cheek_d_r);
+        set_obj_geom(left_cheek, gc_cheek_l, lx - cheek_pad_x, ly + lh + 2 - lift, cheek_d_l, cheek_d_l, -1);
+        set_obj_geom(right_cheek, gc_cheek_r, rx - cheek_pad_x, ry + rh + 2 - lift, cheek_d_r, cheek_d_r, -1);
     }
 
     lv_timer_handler();

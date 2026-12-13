@@ -6,8 +6,9 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 
-inline SemaphoreHandle_t g_uart1_tx_mutex = nullptr;
-inline uint32_t g_uart1_seq = 1;
+extern SemaphoreHandle_t g_uart1_tx_mutex;
+extern uint32_t g_uart1_seq;
+uint32_t uart_next_seq();
 
 inline void uart_bridge_init(uint32_t baud, int rx_pin, int tx_pin) {
     if (g_uart1_tx_mutex == nullptr) {
@@ -32,7 +33,7 @@ inline void uart_send_json_line(const char* line, size_t len) {
 inline void uart_send_emote(const char* mood, uint32_t ms = 3000) {
     JsonDocument doc;
     doc["t"] = "cmd";
-    doc["seq"] = g_uart1_seq++;
+    doc["seq"] = uart_next_seq();
     doc["op"] = "emote";
     doc["val"] = mood ? mood : "neutral";
     if (ms >= 500) doc["ms"] = ms;
@@ -46,7 +47,7 @@ inline void uart_send_color(const char* hex) {
     if (!hex || strlen(hex) < 6) return;
     JsonDocument doc;
     doc["t"] = "cmd";
-    doc["seq"] = g_uart1_seq++;
+    doc["seq"] = uart_next_seq();
     doc["op"] = "color";
     doc["hex"] = hex;
 
@@ -67,7 +68,7 @@ inline void uart_send_say(const char* text, uint32_t ms = 0) {
 
     JsonDocument doc;
     doc["t"] = "cmd";
-    doc["seq"] = g_uart1_seq++;
+    doc["seq"] = uart_next_seq();
     doc["op"] = "say";
     doc["text"] = clipped;
     if (ms >= 1000) doc["ms"] = ms;
@@ -80,7 +81,7 @@ inline void uart_send_say(const char* text, uint32_t ms = 0) {
 inline void uart_send_net_status(bool online) {
     JsonDocument doc;
     doc["t"] = "cmd";
-    doc["seq"] = g_uart1_seq++;
+    doc["seq"] = uart_next_seq();
     doc["op"] = "net";
     doc["online"] = online;
 

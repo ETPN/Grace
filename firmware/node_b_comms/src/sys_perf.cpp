@@ -9,6 +9,7 @@
 namespace {
 
 volatile uint32_t idle_cnt[2] = {0, 0};
+uint32_t prev_idle[2] = {0, 0};
 uint32_t peak_idle[2] = {1000, 1000};
 uint8_t core_pct[2] = {0, 0};
 uint8_t total_cpu_pct = 0;
@@ -45,10 +46,12 @@ void sys_perf_loop() {
     }
     last_sample_ms = now;
 
-    uint32_t d0 = idle_cnt[0];
-    uint32_t d1 = idle_cnt[1];
-    idle_cnt[0] = 0;
-    idle_cnt[1] = 0;
+    uint32_t cur0 = idle_cnt[0];
+    uint32_t cur1 = idle_cnt[1];
+    uint32_t d0 = cur0 - prev_idle[0];
+    uint32_t d1 = cur1 - prev_idle[1];
+    prev_idle[0] = cur0;
+    prev_idle[1] = cur1;
 
     if (d0 > peak_idle[0]) peak_idle[0] = d0;
     if (d1 > peak_idle[1]) peak_idle[1] = d1;
