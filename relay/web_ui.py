@@ -348,6 +348,23 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     <div id="home-view" class="hidden" style="display:grid;gap:16px">
       <section class="card">
         <div class="between">
+          <h2>Connect to Grace</h2>
+          <span class="badge" id="conn-mode-badge">Not Connected</span>
+        </div>
+        <div class="row">
+          <input id="grace-ip" type="text" placeholder="Grace's IP (e.g. 192.168.10.18)" style="flex:1;min-width:170px" />
+          <button class="primary" onclick="connectGrace()">Connect &amp; Pair</button>
+          <button onclick="discoverGrace()">Auto-Find Grace</button>
+        </div>
+        <div class="between sub">
+          <span>This PC's IP (for Grace Setup): <strong id="pc-ip" style="color:var(--fg)">—</strong></span>
+          <button onclick="copyPcIp()" style="padding:4px 10px;font-size:12px">Copy PC IP</button>
+        </div>
+        <div class="msg" id="conn-msg"></div>
+      </section>
+
+      <section class="card">
+        <div class="between">
           <h2>Mood &amp; Eyes</h2>
           <div class="row">
             <button class="swatch" style="background:#00E5FF" onclick="setColor('#00E5FF')" title="Cyan"></button>
@@ -407,7 +424,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <div class="msg" id="ww-msg"></div>
       </section>
 
-      <details id="adv-details" ontoggle="if(this.open)pollDirectPerf()">
+      <details id="adv-details">
         <summary>Advanced &amp; Diagnostics</summary>
         <div style="display:grid;gap:12px;margin-top:10px">
           <div class="between">
@@ -422,10 +439,6 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
                 <span class="badge" id="perf-chip">—</span>
                 <span class="badge" id="perf-src">Offline</span>
               </span>
-            </div>
-            <div class="row">
-              <input id="perf-ip" type="text" placeholder="Grace IP for Direct-Cloud mode (e.g. 192.168.10.18)" style="flex:1;min-width:170px" />
-              <button onclick="savePerfIp()">Connect</button>
             </div>
             <div class="perf-grid">
               <div class="perf-card">
@@ -818,11 +831,53 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       return 100;
     }
 
+    async function connectGrace() {
+      const ip = document.getElementById("grace-ip").value.trim();
+      const msg = document.getElementById("conn-msg");
+      msg.textContent = "Connecting to Grace...";
+      const res = await api("/api/grace/connect", { host: ip });
+      if (res.ok) {
+        msg.textContent = res.paired
+          ? `Connected & paired! Grace (${res.grace_ip}) -> PC (${res.pc_ip}).`
+          : `Connected to Grace at ${res.grace_ip} (Direct LAN).`;
+        refreshStatus();
+      } else {
+        msg.textContent = res.error || "Could not connect to Grace.";
+      }
+    }
+
+    async function discoverGrace() {
+      const msg = document.getElementById("conn-msg");
+      msg.textContent = "Scanning Wi-Fi for Grace...";
+      const res = await api("/api/grace/discover", {});
+      if (res.ok) {
+        document.getElementById("grace-ip").value = res.grace_ip || "";
+        msg.textContent = `Found & paired Grace at ${res.grace_ip}!`;
+        refreshStatus();
+      } else {
+        msg.textContent = res.error || "Could not find Grace on Wi-Fi.";
+      }
+    }
+
+    function copyPcIp() {
+      const ip = document.getElementById("pc-ip").textContent;
+      if (!ip || ip === "—") return;
+      if (navigator.clipboard) navigator.clipboard.writeText(ip).catch(() => {});
+      document.getElementById("conn-msg").textContent = `Copied PC IP (${ip}).`;
+    }
+
     async function refreshStatus() {
       try {
         const s = await api("/api/status");
         document.getElementById("conn-dot").className = s.connected ? "dot ok" : "dot";
-        document.getElementById("b-conn").textContent = s.connected ? "Grace Online" : "Waiting for Grace";
+        const cm = s.connection_mode || (s.connected ? "websocket" : "offline");
+        document.getElementById("b-conn").textContent =
+          cm === "websocket" ? "Grace Online (WS)" : (cm === "http" ? "Grace Online (LAN)" : "Waiting for Grace");
+        document.getElementById("conn-mode-badge").textContent =
+          cm === "websocket" ? "Connected (Live WS)" : (cm === "http" ? "Connected (Direct LAN)" : "Not Connected");
+        if (s.pc_ip) document.getElementById("pc-ip").textContent = s.pc_ip;
+        const gEl = document.getElementById("grace-ip");
+        if (s.grace_ip && document.activeElement !== gEl && !gEl.value) gEl.value = s.grace_ip;
         document.getElementById("b-prov").textContent = "AI: " + s.provider;
         const st = s.last_stat || {};
         if (st.vbat !== undefined) {
@@ -855,14 +910,13 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
             s.recent_events.slice().reverse().map(e => JSON.stringify(e)).join("\n");
         }
         if (s.perf && s.perf.t === "perf") {
-          renderPerf(s.perf, s.perf_history || [], "WebSocket Live");
-        } else if (document.getElementById("perf-src").textContent === "WebSocket Live") {
+          renderPerf(s.perf, s.perf_history || [], cm === "websocket" ? "WebSocket Live" : "Direct LAN");
+        } else {
           document.getElementById("perf-src").textContent = "Offline";
         }
       } catch (e) {}
     }
 
-    const directPerfHist = [];
     function drawSpark(id, vals, minV, maxV) {
       const el = document.getElementById(id);
       if (!el || !vals.length) return;
@@ -930,42 +984,11 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       drawSpark("spark-temp", hist.map(x => Number(x.temp || 0)), 20, 85);
     }
 
-    function savePerfIp() {
-      const ip = document.getElementById("perf-ip").value.trim();
-      localStorage.setItem("grace_perf_ip", ip);
-      pollDirectPerf();
-    }
-
-    async function pollDirectPerf() {
-      const adv = document.getElementById("adv-details");
-      if (!adv || !adv.open) return;
-      if (document.getElementById("perf-src").textContent === "WebSocket Live") return;
-      const ip = (document.getElementById("perf-ip").value || "").trim();
-      if (!ip) return;
-      try {
-        const ac = new AbortController();
-        const t = setTimeout(() => ac.abort(), 1800);
-        const r = await fetch(`http://${ip}/api/perf`, { signal: ac.signal });
-        clearTimeout(t);
-        const p = await r.json();
-        if (p && p.t === "perf") {
-          directPerfHist.push({ cpu: p.cpu_pct || 0, temp: p.temp_c || 0 });
-          if (directPerfHist.length > 30) directPerfHist.shift();
-          renderPerf(p, directPerfHist, "Direct LAN");
-        }
-      } catch (e) {
-        document.getElementById("perf-src").textContent = "Unreachable";
-      }
-    }
-
     (async function init() {
-      const savedIp = localStorage.getItem("grace_perf_ip") || "";
-      if (savedIp) document.getElementById("perf-ip").value = savedIp;
       const c = await loadConfig();
       await refreshStatus();
       showView(!c.setup_complete);
       setInterval(refreshStatus, 2500);
-      setInterval(pollDirectPerf, 2000);
     })();
   </script>
 </body>
@@ -1057,6 +1080,8 @@ async def _handle_http_client(
             "/api/command",
             "/api/wake",
             "/api/music",
+            "/api/grace/connect",
+            "/api/grace/discover",
             "/api/music/auth/ytmusic/start",
             "/api/music/auth/ytmusic/poll",
             "/api/music/auth/ytmusic/disconnect",
@@ -1082,6 +1107,10 @@ async def _handle_http_client(
                 writer.write(_json_response(200, "OK", await relay.trigger_wake()))
             elif path == "/api/music":
                 writer.write(_json_response(200, "OK", await relay.dispatch_music(payload)))
+            elif path == "/api/grace/connect":
+                writer.write(_json_response(200, "OK", await relay.connect_grace(str(payload.get("host", "")))))
+            elif path == "/api/grace/discover":
+                writer.write(_json_response(200, "OK", await relay.discover_grace()))
             elif path == "/api/music/auth/ytmusic/start":
                 cid = str(payload.get("client_id", ""))
                 csec = str(payload.get("client_secret", ""))

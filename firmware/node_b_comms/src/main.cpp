@@ -114,9 +114,10 @@ void setup() {
 
     const DeviceConfig& cfg = setup_portal_config();
     if (setup_portal_sta_connected()) {
-        if (cfg.conn_mode == "relay") {
+        if (!cfg.relay_host.isEmpty()) {
             ws_client_init(cfg.relay_host.c_str(), cfg.relay_port, RELAY_PATH);
-        } else {
+        }
+        if (cfg.conn_mode == "direct") {
             direct_ai_init();
         }
     }

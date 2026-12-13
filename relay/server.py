@@ -6,6 +6,8 @@ import asyncio
 import json
 import logging
 import os
+import socket
+import urllib.parse
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -97,6 +99,85 @@ async def fallback_local_llm(context: dict[str, Any]) -> list[dict[str, Any]]:
     return []
 
 
+def detect_lan_ip() -> str:
+    """Return this PC's primary LAN IPv4 address, falling back to 127.0.0.1."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect(("8.8.8.8", 80))
+        ip = sock.getsockname()[0]
+        return ip or "127.0.0.1"
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        sock.close()
+
+
+def _normalize_grace_host(raw: str) -> str:
+    h = raw.strip()
+    if "://" in h:
+        parsed = urllib.parse.urlparse(h)
+        h = parsed.hostname or ""
+    else:
+        h = h.split("/", 1)[0].split(":", 1)[0].strip()
+    return h
+
+
+async def _default_grace_http(
+    host: str,
+    method: str,
+    path: str,
+    payload: dict[str, Any] | None = None,
+    timeout: float = 1.5,
+) -> dict[str, Any] | None:
+    """Send a direct HTTP/1.1 JSON request to Grace on port 80 without proxy interference."""
+    if not host:
+        return None
+    body_bytes = json.dumps(payload).encode("utf-8") if payload is not None else b""
+    headers = [
+        f"{method} {path} HTTP/1.1",
+        f"Host: {host}",
+        "Connection: close",
+    ]
+    if payload is not None:
+        headers.append("Content-Type: application/json")
+        headers.append(f"Content-Length: {len(body_bytes)}")
+    raw_req = ("\r\n".join(headers) + "\r\n\r\n").encode("ascii") + body_bytes
+
+    writer: asyncio.StreamWriter | None = None
+    try:
+        reader, writer = await asyncio.wait_for(asyncio.open_connection(host, 80), timeout=timeout)
+        writer.write(raw_req)
+        await asyncio.wait_for(writer.drain(), timeout=timeout)
+        raw_resp = await asyncio.wait_for(reader.read(65536), timeout=timeout)
+    except Exception:
+        return None
+    finally:
+        if writer is not None:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
+
+    head, _, resp_body = raw_resp.partition(b"\r\n\r\n")
+    if not head:
+        return None
+    try:
+        status_code = int(head.split(b"\r\n", 1)[0].split(b" ")[1])
+    except (IndexError, ValueError):
+        return None
+    if status_code >= 400:
+        return None
+    try:
+        data = json.loads(resp_body.decode("utf-8", errors="replace"))
+        return data if isinstance(data, dict) else None
+    except json.JSONDecodeError:
+        return None
+
+
+GraceHttpFn = Callable[[str, str, str, dict[str, Any] | None, float], Awaitable[dict[str, Any] | None]]
+
+
 class RelayServer:
     """Async WebSocket server bridging Node B to any AIProvider + Web Dashboard."""
 
@@ -109,6 +190,8 @@ class RelayServer:
         env_path: Path | None = None,
         music_auth: MusicAuthManager | None = None,
         wake_word: WakeWordGate | None = None,
+        grace_http_fn: GraceHttpFn | None = None,
+        ws_port: int = 8765,
     ) -> None:
         self._provider_name = provider_name
         self._session_factory = session_factory or (lambda: create_provider_session(self._provider_name))
@@ -117,10 +200,14 @@ class RelayServer:
         self._env_path = env_path or (Path(__file__).resolve().parent / ".env")
         self.music_auth = music_auth or MusicAuthManager(data_dir=self._env_path.parent)
         self.wake_word = wake_word or WakeWordGate.from_env()
+        self._grace_http = grace_http_fn or _default_grace_http
+        self._ws_port = int(ws_port)
         self._seq = 0
 
         self.active_websocket: ServerConnection | None = None
         self.active_music: MusicController | None = None
+        self.grace_ip: str = os.getenv("GRACE_IP", "").strip()
+        self.grace_http_online: bool = False
         self.last_stat: dict[str, Any] | None = None
         self.last_perf: dict[str, Any] = {}
         self.perf_history: list[dict[str, Any]] = []
@@ -137,8 +224,13 @@ class RelayServer:
         music_vol = self.active_music.volume if self.active_music else 70
         music_svc = self.active_music.preferred_service if self.active_music else os.getenv("MUSIC_PREFERRED_SERVICE", "auto").strip().lower()
         music_browser = self.active_music.cookies_browser if self.active_music else os.getenv("YTDLP_COOKIES_BROWSER", "").strip().lower()
+        ws_ok = self.active_websocket is not None
+        conn_mode = "websocket" if ws_ok else ("http" if self.grace_http_online else "offline")
         return {
-            "connected": self.active_websocket is not None,
+            "connected": ws_ok or self.grace_http_online,
+            "connection_mode": conn_mode,
+            "pc_ip": detect_lan_ip(),
+            "grace_ip": self.grace_ip,
             "provider": resolve_provider_name(self._provider_name),
             "last_stat": self.last_stat,
             "perf": self.last_perf,
@@ -340,24 +432,119 @@ class RelayServer:
             except websockets.ConnectionClosed:
                 self.active_websocket = None
 
+        if not delivered and self.grace_ip:
+            delivered = await self._send_http_command(cmd)
+
         return {"status": "ok", "delivered": delivered, "cmd": cmd}
+
+    async def _send_http_command(self, cmd: dict[str, Any]) -> bool:
+        if not self.grace_ip:
+            return False
+        op = cmd.get("op")
+        res: dict[str, Any] | None = None
+        if op == "emote":
+            body: dict[str, Any] = {"mood": cmd["val"]}
+            if "color" in cmd:
+                body["color"] = cmd["color"]
+            res = await self._grace_http(self.grace_ip, "POST", "/api/face", body, 1.5)
+        elif op == "color":
+            res = await self._grace_http(self.grace_ip, "POST", "/api/face", {"color": cmd["hex"]}, 1.5)
+        elif op == "say":
+            res = await self._grace_http(self.grace_ip, "POST", "/api/say", {"text": cmd["text"]}, 1.5)
+        ok = bool(res and res.get("ok"))
+        if ok:
+            self.grace_http_online = True
+        return ok
+
+    async def connect_grace(self, raw_host: str) -> dict[str, Any]:
+        host = _normalize_grace_host(raw_host)
+        if not host:
+            return {"ok": False, "error": "Enter Grace's IP address (e.g. 192.168.10.18)."}
+        st = await self._grace_http(host, "GET", "/api/status", None, 1.8)
+        if not st or "node_a_mode" not in st:
+            return {"ok": False, "error": f"Could not reach Grace at {host}. Make sure Grace is on the same Wi-Fi."}
+
+        self.grace_ip = host
+        os.environ["GRACE_IP"] = host
+        _write_env_updates(self._env_path, {"GRACE_IP": host})
+        self.grace_http_online = True
+
+        pc_ip = detect_lan_ip()
+        pair_res = await self._grace_http(
+            host,
+            "POST",
+            "/api/pair",
+            {"relay_host": pc_ip, "relay_port": self._ws_port},
+            2.0,
+        )
+        perf = await self._grace_http(host, "GET", "/api/perf", None, 1.5)
+        if perf and perf.get("t") == "perf":
+            self._record_incoming_json(perf)
+
+        return {
+            "ok": True,
+            "grace_ip": host,
+            "pc_ip": pc_ip,
+            "paired": bool(pair_res and pair_res.get("ok")),
+            "status": st,
+        }
+
+    async def discover_grace(self) -> dict[str, Any]:
+        candidates: list[str] = []
+        if self.grace_ip:
+            candidates.append(self.grace_ip)
+        candidates.append("grace.local")
+        pc_ip = detect_lan_ip()
+        parts = pc_ip.split(".")
+        if len(parts) == 4 and pc_ip != "127.0.0.1":
+            prefix = ".".join(parts[:3])
+            for i in range(1, 255):
+                ip = f"{prefix}.{i}"
+                if ip != pc_ip and ip not in candidates:
+                    candidates.append(ip)
+
+        sem = asyncio.Semaphore(48)
+
+        async def _probe(host: str) -> str | None:
+            async with sem:
+                st = await self._grace_http(host, "GET", "/api/status", None, 0.45)
+                if st and "ap_mode" in st and "node_a_mode" in st:
+                    return str(st.get("ip") or host)
+                return None
+
+        results = await asyncio.gather(*(_probe(h) for h in candidates))
+        found = next((r for r in results if r), None)
+        if not found:
+            return {"ok": False, "error": "Could not find Grace on this Wi-Fi. Enter Grace's IP manually."}
+        return await self.connect_grace(found)
+
+    async def poll_grace_http_once(self) -> None:
+        if self.active_websocket is not None or not self.grace_ip:
+            return
+        perf = await self._grace_http(self.grace_ip, "GET", "/api/perf", None, 1.5)
+        if perf and perf.get("t") == "perf":
+            self._record_incoming_json(perf)
+            self.grace_http_online = True
+        else:
+            self.grace_http_online = False
 
     async def trigger_wake(self) -> dict[str, Any]:
         self.wake_word.wake_now()
         self._record_incoming_json({"t": "evt", "ev": "WAKE_WORD", "phrase": self.wake_word.phrase})
         self.current_mood = "listening"
         delivered = False
+        emote_cmd = {"t": "cmd", "seq": self.next_seq(), "op": "emote", "val": "listening", "ms": 3000}
+        say_cmd = {"t": "cmd", "seq": self.next_seq(), "op": "say", "text": "Listening...", "ms": 2500}
         if self.active_websocket is not None:
             try:
-                await self.active_websocket.send(
-                    json.dumps({"t": "cmd", "seq": self.next_seq(), "op": "emote", "val": "listening", "ms": 3000})
-                )
-                await self.active_websocket.send(
-                    json.dumps({"t": "cmd", "seq": self.next_seq(), "op": "say", "text": "Listening...", "ms": 2500})
-                )
+                await self.active_websocket.send(json.dumps(emote_cmd))
+                await self.active_websocket.send(json.dumps(say_cmd))
                 delivered = True
             except websockets.ConnectionClosed:
                 self.active_websocket = None
+        if not delivered and self.grace_ip:
+            delivered = await self._send_http_command(emote_cmd)
+            await self._send_http_command(say_cmd)
         return {"ok": True, "delivered": delivered, "wake_word": self.wake_word.get_status()}
 
     async def dispatch_music(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -539,12 +726,28 @@ class RelayServer:
 
 
 async def run_server(host: str = "0.0.0.0", port: int = 8765, web_port: int = 8080) -> None:
-    relay = RelayServer()
+    relay = RelayServer(ws_port=port)
     web_srv = await start_web_dashboard(relay, host, web_port)
-    async with web_srv, serve(relay.handle_client, host, port):
-        logger.info("Grace WebSocket relay on ws://%s:%d", host, port)
-        logger.info("Grace Companion Dashboard on http://%s:%d", host, web_port)
-        await asyncio.Future()
+
+    async def _http_poll_loop() -> None:
+        if relay.grace_ip:
+            await relay.connect_grace(relay.grace_ip)
+        while True:
+            await asyncio.sleep(2.5)
+            await relay.poll_grace_http_once()
+
+    poll_task = asyncio.create_task(_http_poll_loop())
+    try:
+        async with web_srv, serve(relay.handle_client, host, port):
+            logger.info("Grace WebSocket relay on ws://%s:%d", host, port)
+            logger.info("Grace Companion Dashboard on http://%s:%d", host, web_port)
+            await asyncio.Future()
+    finally:
+        poll_task.cancel()
+        try:
+            await poll_task
+        except asyncio.CancelledError:
+            pass
 
 
 if __name__ == "__main__":

@@ -20,7 +20,8 @@ if %errorlevel%==0 (
     echo   Grace Companion Hub is already running!
     echo ========================================================
     echo   Opening Dashboard:         http://localhost:8080
-    echo   Enter this IP in Grace:    %LAN_IP%
+    echo   This PC's LAN IP:          %LAN_IP%
+    echo   (Use Auto-Find Grace or enter Grace's IP in the Dashboard)
     echo ========================================================
     start "" "http://localhost:8080"
     timeout /t 3 >nul
@@ -98,7 +99,8 @@ echo ========================================================
 echo   Grace Companion Hub
 echo ========================================================
 echo   Open Companion Dashboard:  http://localhost:8080
-echo   Enter this IP in Grace:    %LAN_IP%
+echo   This PC's LAN IP:          %LAN_IP%
+echo   (Use Auto-Find Grace or enter Grace's IP in the Dashboard to pair)
 echo   Keep this window open while using YouTube Music,
 echo   Spotify, or live voice.
 echo ========================================================

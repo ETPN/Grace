@@ -709,7 +709,19 @@ void handle_get_config() {
     server.send(200, "application/json", out);
 }
 
+void send_cors() {
+    server.sendHeader("Access-Control-Allow-Origin", "*");
+    server.sendHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+    server.sendHeader("Access-Control-Allow-Headers", "Content-Type");
+}
+
+void handle_options() {
+    send_cors();
+    server.send(204, "text/plain", "");
+}
+
 void handle_get_status() {
+    send_cors();
     JsonDocument doc;
     doc["ap_mode"]      = ap_active;
     doc["sta_ok"]       = sta_connected;
@@ -725,11 +737,12 @@ void handle_get_status() {
 }
 
 void handle_get_perf() {
-    server.sendHeader("Access-Control-Allow-Origin", "*");
+    send_cors();
     server.send(200, "application/json", sys_perf_json());
 }
 
 void handle_face() {
+    send_cors();
     JsonDocument doc;
     if (deserializeJson(doc, server.arg("plain"))) {
         server.send(400, "application/json", "{\"ok\":false}");
@@ -773,6 +786,7 @@ void handle_chat() {
 }
 
 void handle_say() {
+    send_cors();
     JsonDocument doc;
     if (deserializeJson(doc, server.arg("plain")) || doc["text"].isNull()) {
         server.send(400, "application/json", "{\"ok\":false}");
@@ -782,6 +796,35 @@ void handle_say() {
     uint32_t ms = doc["ms"] | 0;
     uart_send_say(txt, ms);
     server.send(200, "application/json", "{\"ok\":true}");
+}
+
+void handle_pair() {
+    send_cors();
+    JsonDocument doc;
+    if (deserializeJson(doc, server.arg("plain"))) {
+        server.send(400, "application/json", "{\"ok\":false,\"error\":\"Invalid JSON\"}");
+        return;
+    }
+    String host = doc["relay_host"] | "";
+    host.trim();
+    if (host.isEmpty()) {
+        server.send(400, "application/json", "{\"ok\":false,\"error\":\"Missing relay_host\"}");
+        return;
+    }
+    uint16_t port = doc["relay_port"] | 8765;
+    cfg.relay_host = host;
+    cfg.relay_port = port;
+    save_config_to_nvs();
+    if (sta_connected) {
+        ws_client_init(cfg.relay_host.c_str(), cfg.relay_port, RELAY_PATH);
+    }
+    JsonDocument res;
+    res["ok"] = true;
+    res["relay_host"] = cfg.relay_host;
+    res["relay_port"] = cfg.relay_port;
+    String out;
+    serializeJson(res, out);
+    server.send(200, "application/json", out);
 }
 
 void handle_save() {
@@ -841,10 +884,16 @@ void setup_portal_init() {
     server.on("/api/scan", HTTP_GET, handle_scan);
     server.on("/api/config", HTTP_GET, handle_get_config);
     server.on("/api/status", HTTP_GET, handle_get_status);
+    server.on("/api/status", HTTP_OPTIONS, handle_options);
     server.on("/api/perf", HTTP_GET, handle_get_perf);
+    server.on("/api/perf", HTTP_OPTIONS, handle_options);
     server.on("/api/face", HTTP_POST, handle_face);
+    server.on("/api/face", HTTP_OPTIONS, handle_options);
     server.on("/api/chat", HTTP_POST, handle_chat);
     server.on("/api/say", HTTP_POST, handle_say);
+    server.on("/api/say", HTTP_OPTIONS, handle_options);
+    server.on("/api/pair", HTTP_POST, handle_pair);
+    server.on("/api/pair", HTTP_OPTIONS, handle_options);
     server.on("/api/save", HTTP_POST, handle_save);
     server.onNotFound([]() {
         if (ap_active) {

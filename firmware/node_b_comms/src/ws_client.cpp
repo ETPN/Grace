@@ -23,6 +23,8 @@ void on_ws_event(WStype_t type, uint8_t* payload, size_t length) {
             ws_connected = true;
             ws_send_net_status(true);
             last_net_hb_ms = millis();
+            last_perf_ms = millis();
+            ws_send_text_line(sys_perf_json().c_str());
             break;
 
         case WStype_DISCONNECTED:
@@ -48,6 +50,10 @@ void on_ws_event(WStype_t type, uint8_t* payload, size_t length) {
 } // namespace
 
 void ws_client_init(const char* host, uint16_t port, const char* path) {
+    if (ws_enabled) {
+        ws.disconnect();
+        ws_connected = false;
+    }
     if (!host || host[0] == '\0') {
         ws_enabled = false;
         return;

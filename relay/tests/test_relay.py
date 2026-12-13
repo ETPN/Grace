@@ -943,3 +943,39 @@ async def test_perf_telemetry_recorded_and_exposed_in_status() -> None:
     assert len(status["perf_history"]) == 1
     assert status["perf_history"][0]["cpu"] == 28
     assert status["perf_history"][0]["temp"] == 44.5
+
+
+@pytest.mark.asyncio
+async def test_grace_connect_pair_and_http_command_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GRACE_IP", raising=False)
+    calls: list[tuple[str, str, str, dict[str, Any] | None]] = []
+
+    async def fake_grace_http(host: str, method: str, path: str, payload: dict[str, Any] | None, _timeout: float):
+        calls.append((host, method, path, payload))
+        if method == "GET" and path == "/api/status":
+            return {"ap_mode": False, "sta_ok": True, "ip": host, "node_a_mode": "ONLINE"}
+        if method == "POST" and path == "/api/pair":
+            return {"ok": True, "relay_host": payload["relay_host"], "relay_port": payload["relay_port"]}
+        if method == "GET" and path == "/api/perf":
+            return {"t": "perf", "chip": "ESP32-S3", "cpu_mhz": 240, "cpu_pct": 19, "temp_c": 41.2, "heap_used": 100000, "heap_total": 327680, "uptime_s": 12}
+        if method == "POST" and path in ("/api/face", "/api/say"):
+            return {"ok": True}
+        return None
+
+    relay = RelayServer(env_path=tmp_path / ".env", grace_http_fn=fake_grace_http, ws_port=8765)
+    res = await relay.connect_grace("http://192.168.10.18/")
+    assert res["ok"] is True
+    assert res["paired"] is True
+    assert res["grace_ip"] == "192.168.10.18"
+    assert "GRACE_IP=192.168.10.18" in (tmp_path / ".env").read_text(encoding="utf-8")
+
+    # WebSocket is None -> dispatch_command falls back to HTTP POST /api/face
+    cmd_res = await relay.dispatch_command({"op": "emote", "val": "happy", "color": "#00FF66"})
+    assert cmd_res["delivered"] is True
+    assert ("192.168.10.18", "POST", "/api/face", {"mood": "happy", "color": "#00FF66"}) in calls
+
+    status = relay.get_status()
+    assert status["connected"] is True
+    assert status["connection_mode"] == "http"
+    assert status["grace_ip"] == "192.168.10.18"
+    assert status["perf"]["cpu_pct"] == 19
