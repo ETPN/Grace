@@ -10,7 +10,7 @@ Dual ESP32-S3 N16R8 Vector-style desktop robot with LVGL procedural eyes, hardwa
 | **Node B** *(and alternate Node A)* | Lonely Binary ESP32-S3 N16R8 Gold Edition (16MB Flash, 8MB PSRAM + breakout) | https://www.amazon.com/dp/B0FNQVZJ6D |
 | **Eyes Display** *(single round screen)* | Teyleten Robot 1.28" 240x240 Round IPS TFT (`GC9A01`, 3-pack) | https://www.amazon.com/dp/B0B7TFRNN1 |
 | **Sensors & Feedback Kit** | Lonely Binary 46-Sensor TinkerBlock Kit (`TK57`, `TK43`, `TK37`, `TK30`, etc.) | https://www.amazon.com/dp/B0GF212QHL · [Kit Docs](https://lonelybinary.com/en-us/products/esp32-s3-stem-learning-kit-46-sensor-modules) |
-| **I2S Microphone** | EC Buying `INMP441` MEMS I2S Mic (5-pack) | — |
+| **I2S Microphone** | EC Buying `INMP441` MEMS I2S Mic (5-pack) | https://www.amazon.com/dp/B0C1C64R8S |
 | **I2S Amp + Speaker** | NULLLAB `NS4168` I2S Amp + 3W Speaker Kit (2-pack, MAX98357A-compatible) | https://www.amazon.com/dp/B0GV7S7V77 |
 | **Emotion Backpack** | DIYmall `8x WS2812B` RGB LED Stick (10-pack, `GPIO 19`) | — |
 | **Cliff / Obstacle Sensors** | EC Buying `LM393` IR Obstacle Avoidance Modules (20-pack, 3.3V digital) | https://www.amazon.com/dp/B0CWKWWKYL |
