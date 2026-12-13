@@ -9,7 +9,7 @@
 
 namespace {
 
-char rx_line[512];
+char rx_line[768];
 size_t rx_len = 0;
 char usb_line[256];
 size_t usb_len = 0;

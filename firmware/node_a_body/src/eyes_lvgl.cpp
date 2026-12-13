@@ -40,9 +40,14 @@ volatile EyeMood target_mood = EyeMood::NEUTRAL;
 volatile uint32_t mood_expire_ms = 0;
 volatile uint32_t target_color_hex = DEFAULT_EYE_COLOR_HEX;
 volatile uint32_t last_interaction_ms = 0;
-char pending_caption[224] = "";
+constexpr size_t MAX_CAP_PAGES = 12;
+constexpr size_t CAP_PAGE_BUF = 72;
+char caption_pages[MAX_CAP_PAGES][CAP_PAGE_BUF];
+uint32_t caption_page_dur[MAX_CAP_PAGES];
+uint8_t caption_page_count = 0;
+uint8_t caption_page_idx = 0;
+uint32_t caption_page_expire_ms = 0;
 volatile bool caption_dirty = false;
-volatile uint32_t caption_expire_ms = 0;
 float caption_lift = 0.0f;
 uint32_t applied_color_hex = DEFAULT_EYE_COLOR_HEX;
 
@@ -299,8 +304,8 @@ void eyes_init() {
     lv_obj_set_style_text_align(caption_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_bg_opa(caption_label, LV_OPA_TRANSP, 0);
     lv_obj_set_style_text_font(caption_label, LV_FONT_DEFAULT, 0);
-    lv_obj_set_pos(caption_label, 34, 160);
-    lv_obj_set_size(caption_label, 172, 48);
+    lv_obj_set_pos(caption_label, 30, 156);
+    lv_obj_set_size(caption_label, 180, 56);
     lv_label_set_text(caption_label, "");
     lv_obj_add_flag(caption_label, LV_OBJ_FLAG_HIDDEN);
 
@@ -340,31 +345,98 @@ void eyes_set_brightness(uint8_t pct) {
 
 void eyes_show_text(const char* text, uint32_t duration_ms) {
     if (!text || text[0] == '\0') return;
-    char clean[224];
-    size_t i = 0;
-    for (; i < 220 && text[i] != '\0'; ++i) {
+    char clean[484];
+    size_t clen = 0;
+    bool prev_space = true;
+    for (size_t i = 0; clen < 480 && text[i] != '\0'; ++i) {
         char c = text[i];
-        clean[i] = (c == '\r' || c == '\n') ? ' ' : c;
+        if (c == '\r' || c == '\n' || c == '\t') c = ' ';
+        if (c == ' ') {
+            if (!prev_space) {
+                clean[clen++] = ' ';
+                prev_space = true;
+            }
+        } else {
+            clean[clen++] = c;
+            prev_space = false;
+        }
     }
-    clean[i] = '\0';
+    while (clen > 0 && clean[clen - 1] == ' ') clen--;
+    clean[clen] = '\0';
+    if (clen == 0) return;
+
+    const size_t max_chars = 54U;
+    char pages[MAX_CAP_PAGES][CAP_PAGE_BUF];
+    uint32_t durs[MAX_CAP_PAGES];
+    uint8_t count = 0;
+    size_t pos = 0;
+
+    while (pos < clen && count < MAX_CAP_PAGES) {
+        while (pos < clen && clean[pos] == ' ') pos++;
+        if (pos >= clen) break;
+
+        size_t rem = clen - pos;
+        size_t take = rem;
+        bool has_more = false;
+        if (rem > max_chars) {
+            if (count + 1 == MAX_CAP_PAGES) {
+                take = max_chars;
+            } else {
+                size_t split = max_chars;
+                while (split > max_chars / 2 && clean[pos + split] != ' ') {
+                    split--;
+                }
+                take = (clean[pos + split] == ' ') ? split : max_chars;
+                has_more = true;
+            }
+        }
+
+        size_t advance = take;
+        while (take > 0 && clean[pos + take - 1] == ' ') take--;
+        if (take > CAP_PAGE_BUF - 4) take = CAP_PAGE_BUF - 4;
+        memcpy(pages[count], clean + pos, take);
+        if (has_more) {
+            pages[count][take++] = '.';
+            pages[count][take++] = '.';
+            pages[count][take++] = '.';
+        }
+        pages[count][take] = '\0';
+
+        uint32_t d = 2200U + static_cast<uint32_t>(take) * 90U;
+        if (d < 3000U) d = 3000U;
+        if (d > 7500U) d = 7500U;
+        durs[count] = d;
+        count++;
+        pos += advance;
+    }
+    if (count == 0) return;
+    durs[count - 1] += 1000U;
+
+    uint32_t total_auto_ms = 0;
+    for (uint8_t i = 0; i < count; ++i) total_auto_ms += durs[i];
+    uint32_t total_dur = total_auto_ms;
+    if (duration_ms > total_auto_ms && total_auto_ms > 0) {
+        total_dur = duration_ms;
+        for (uint8_t i = 0; i < count; ++i) {
+            durs[i] = static_cast<uint32_t>((static_cast<uint64_t>(durs[i]) * duration_ms) / total_auto_ms);
+        }
+    }
 
     uint32_t now = millis();
-    uint32_t dur = duration_ms;
-    if (dur == 0) {
-        dur = 4500U + static_cast<uint32_t>(i) * 95U;
-        if (dur < 5000U) dur = 5000U;
-        if (dur > 18000U) dur = 18000U;
-    }
-
     portENTER_CRITICAL(&mood_mux);
-    strncpy(pending_caption, clean, sizeof(pending_caption) - 1);
-    pending_caption[sizeof(pending_caption) - 1] = '\0';
+    for (uint8_t i = 0; i < count; ++i) {
+        strncpy(caption_pages[i], pages[i], CAP_PAGE_BUF - 1);
+        caption_pages[i][CAP_PAGE_BUF - 1] = '\0';
+        caption_page_dur[i] = durs[i];
+    }
+    caption_page_count = count;
+    caption_page_idx = 0;
+    caption_page_expire_ms = now + durs[0];
     caption_dirty = true;
-    caption_expire_ms = now + dur;
     last_interaction_ms = now;
     if (target_mood == EyeMood::NEUTRAL) {
         target_mood = EyeMood::SPEAKING;
-        mood_expire_ms = now + min(dur, static_cast<uint32_t>(3500U));
+        mood_expire_ms = now + min(total_dur, static_cast<uint32_t>(5000U));
     }
     portEXIT_CRITICAL(&mood_mux);
 }
@@ -372,9 +444,9 @@ void eyes_show_text(const char* text, uint32_t duration_ms) {
 void eyes_update() {
     uint32_t now = millis();
 
-    char cap_buf[224];
+    char cap_buf[CAP_PAGE_BUF];
     bool cap_dirty = false;
-    uint32_t cap_exp = 0;
+    bool caption_active = false;
 
     portENTER_CRITICAL(&mood_mux);
     EyeMood mood = target_mood;
@@ -387,32 +459,34 @@ void eyes_update() {
         mood_expire_ms = 0;
         has_expire = false;
     }
-    if (caption_dirty) {
-        strncpy(cap_buf, pending_caption, sizeof(cap_buf) - 1);
-        cap_buf[sizeof(cap_buf) - 1] = '\0';
+    if (caption_page_count > 0 && static_cast<int32_t>(now - caption_page_expire_ms) >= 0) {
+        if (caption_page_idx + 1 < caption_page_count) {
+            caption_page_idx++;
+            caption_page_expire_ms = now + caption_page_dur[caption_page_idx];
+            caption_dirty = true;
+            last_interaction_ms = now;
+            interacted_at = now;
+        } else {
+            caption_page_count = 0;
+            caption_page_expire_ms = 0;
+        }
+    }
+    if (caption_dirty && caption_page_count > 0) {
+        strncpy(cap_buf, caption_pages[caption_page_idx], CAP_PAGE_BUF - 1);
+        cap_buf[CAP_PAGE_BUF - 1] = '\0';
         caption_dirty = false;
         cap_dirty = true;
     }
-    cap_exp = caption_expire_ms;
-    if (cap_exp > 0 && static_cast<int32_t>(now - cap_exp) >= 0) {
-        caption_expire_ms = 0;
-    }
+    caption_active = (caption_page_count > 0);
     portEXIT_CRITICAL(&mood_mux);
 
     if (cap_dirty && caption_label) {
-        size_t len = strlen(cap_buf);
-        if (len <= 68U) {
-            lv_label_set_long_mode(caption_label, LV_LABEL_LONG_WRAP);
-        } else {
-            lv_label_set_long_mode(caption_label, LV_LABEL_LONG_SCROLL_CIRCULAR);
-            lv_obj_set_style_anim_speed(caption_label, 32, 0);
-        }
+        lv_label_set_long_mode(caption_label, LV_LABEL_LONG_WRAP);
         lv_label_set_text(caption_label, cap_buf);
         lv_obj_clear_flag(caption_label, LV_OBJ_FLAG_HIDDEN);
     }
 
-    bool caption_active = (cap_exp > 0 && static_cast<int32_t>(now - cap_exp) < 0);
-    if (!caption_active && cap_exp > 0 && caption_label) {
+    if (!caption_active && caption_label) {
         lv_obj_add_flag(caption_label, LV_OBJ_FLAG_HIDDEN);
     }
     caption_lift = lerp_f(caption_lift, caption_active ? 1.0f : 0.0f, 0.22f);

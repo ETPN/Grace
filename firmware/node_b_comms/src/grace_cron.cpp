@@ -216,7 +216,7 @@ void grace_cron_loop() {
             if (static_cast<int32_t>(now - j.fire_at_ms) >= 0) {
                 Serial.printf("[cron] timer #%u fired: %s\n", j.id, j.message.c_str());
                 uart_send_emote(j.mood.c_str(), 4000);
-                uart_send_say(j.message.c_str(), 6000);
+                uart_send_say(j.message.c_str(), 0);
                 jobs.erase(jobs.begin() + static_cast<ptrdiff_t>(i));
                 continue;
             }
@@ -226,7 +226,7 @@ void grace_cron_loop() {
                 j.last_fired_yday = tm_info.tm_yday;
                 Serial.printf("[cron] daily #%u fired: %s\n", j.id, j.message.c_str());
                 uart_send_emote(j.mood.c_str(), 4000);
-                uart_send_say(j.message.c_str(), 6000);
+                uart_send_say(j.message.c_str(), 0);
             }
         }
         ++i;

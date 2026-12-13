@@ -440,12 +440,12 @@ String direct_ai_prompt(const char* text) {
     const auto& cfg = setup_portal_config();
     if (WiFi.status() != WL_CONNECTED) {
         String err = "I'm not connected to Wi-Fi yet.";
-        uart_send_say(err.c_str(), 5000);
+        uart_send_say(err.c_str(), 0);
         return err;
     }
     if (cfg.ai_api_key.length() == 0) {
         String err = "Please add an AI API key in Grace Setup first.";
-        uart_send_say(err.c_str(), 5000);
+        uart_send_say(err.c_str(), 0);
         return err;
     }
 
@@ -458,7 +458,7 @@ String direct_ai_prompt(const char* text) {
     }
 
     uart_send_emote("speaking", 4000);
-    uart_send_say(reply.c_str(), 8000);
+    uart_send_say(reply.c_str(), 0);
     return reply;
 }
 

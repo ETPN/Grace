@@ -58,9 +58,9 @@ inline void uart_send_color(const char* hex) {
 
 inline void uart_send_say(const char* text, uint32_t ms = 0) {
     if (!text || text[0] == '\0') return;
-    char clipped[221];
+    char clipped[481];
     size_t i = 0;
-    for (; i < 220 && text[i] != '\0'; ++i) {
+    for (; i < 480 && text[i] != '\0'; ++i) {
         char c = text[i];
         clipped[i] = (c == '\r' || c == '\n') ? ' ' : c;
     }
@@ -73,7 +73,7 @@ inline void uart_send_say(const char* text, uint32_t ms = 0) {
     doc["text"] = clipped;
     if (ms >= 1000) doc["ms"] = ms;
 
-    char buf[320];
+    char buf[720];
     size_t n = serializeJson(doc, buf, sizeof(buf));
     uart_send_json_line(buf, n);
 }
