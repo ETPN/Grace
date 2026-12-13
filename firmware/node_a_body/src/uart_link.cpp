@@ -77,6 +77,10 @@ void handle_command_line(const char* line) {
         motion_set_lift(deg);
     } else if (strcmp(op, "stop") == 0) {
         motion_stop();
+    } else if (strcmp(op, "say") == 0) {
+        const char* txt = doc["text"] | "";
+        uint32_t ms = doc["ms"] | 0;
+        eyes_show_text(txt, ms);
     } else if (strcmp(op, "net") == 0) {
         bool online = doc["online"] | false;
         if (xSemaphoreTake(g_state.mutex, pdMS_TO_TICKS(5)) == pdTRUE) {

@@ -108,6 +108,13 @@ Everything in Phase 1 runs natively at **3.3V** (zero 5V boost needed).
 ### 5. USB Serial Bench Test Commands (`115200` baud)
 Open Node A's Serial Monitor and type: `happy`, `curious`, `startled`, `angry`, `sleepy`, `neutral`, `chirp`, `purr`, `tk57` (prints live `TK57` ADC value), or raw NDJSON like `{"t":"cmd","seq":1,"op":"emote","val":"happy","ms":3000}`.
 
+### 6. Single-Board Bench Test (`esp32s3_lb_base` — Lonely Binary Expansion Base + 15-pin LCD)
+When testing on a single **Lonely Binary ESP32-S3 N16R8** with the **Expansion Base** and 15-pin FPC 1.8" `ST7735` LCD:
+| Module | Expansion Base Pin | Notes |
+|---|---|---|
+| `TK37` (Passive Buzzer) | `VCC -> 3V3`, `GND -> GND`, `Signal -> GPIO 18`, `NC -> leave open` | Plays Vector-style mood chirps |
+| `TK27` (Analog Mic Sensor) | `VCC -> 3V3`, `GND -> GND`, `Signal -> GPIO 8`, `NC -> leave open` | Sound/clap wake-up (`ADC1`); use `INMP441` for full AI voice |
+
 ## Power Rail (1S 3000mAh LiPo + Teyleten 5V 2A UPS + ProCircFix 3.3V Buck)
 - **Charger / Boost:** Leave Teyleten `5V 2A` USB-C board at default **`4.2V`** (do **not** bridge `4.35V`) with a **1000 µF** capacitor across `5V`/`GND`.
 - **5V Rail:** Feeds `Node A VIN/5V`, `Node B 5V`, `NS4168 VCC`, `8x WS2812B VCC`, and `ProCircFix 3.3V Buck IN` (plus optional 2nd Teyleten 5V 2A board dedicated to `TB6612FNG VM` + TT motors in Phase 2).

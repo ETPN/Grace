@@ -31,6 +31,7 @@
     { "$ref": "#/$defs/cmd_lift" },
     { "$ref": "#/$defs/cmd_stop" },
     { "$ref": "#/$defs/cmd_net" },
+    { "$ref": "#/$defs/cmd_say" },
     { "$ref": "#/$defs/evt_cliff" },
     { "$ref": "#/$defs/evt_picked_up" },
     { "$ref": "#/$defs/evt_petted" },
@@ -132,6 +133,18 @@
         "seq": { "type": "integer", "minimum": 0 },
         "op": { "const": "net" },
         "online": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "cmd_say": {
+      "type": "object",
+      "required": ["t", "seq", "op", "text"],
+      "properties": {
+        "t": { "const": "cmd" },
+        "seq": { "type": "integer", "minimum": 0 },
+        "op": { "const": "say" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 220 },
+        "ms": { "type": "integer", "minimum": 1000, "maximum": 30000 }
       },
       "additionalProperties": false
     },

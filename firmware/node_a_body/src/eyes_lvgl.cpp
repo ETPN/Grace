@@ -23,12 +23,17 @@ lv_obj_t* left_lid    = nullptr;
 lv_obj_t* right_lid   = nullptr;
 lv_obj_t* left_cheek  = nullptr;
 lv_obj_t* right_cheek = nullptr;
+lv_obj_t* caption_label = nullptr;
 
 portMUX_TYPE mood_mux = portMUX_INITIALIZER_UNLOCKED;
 volatile EyeMood target_mood = EyeMood::NEUTRAL;
 volatile uint32_t mood_expire_ms = 0;
 volatile uint32_t target_color_hex = DEFAULT_EYE_COLOR_HEX;
 volatile uint32_t last_interaction_ms = 0;
+char pending_caption[224] = "";
+volatile bool caption_dirty = false;
+volatile uint32_t caption_expire_ms = 0;
+float caption_lift = 0.0f;
 uint32_t applied_color_hex = DEFAULT_EYE_COLOR_HEX;
 
 enum class IdlePhase : uint8_t {
@@ -179,6 +184,17 @@ void eyes_init() {
 
     make_eye(left_eye, left_lid, left_cheek);
     make_eye(right_eye, right_lid, right_cheek);
+
+    caption_label = lv_label_create(scr);
+    lv_obj_set_style_text_color(caption_label, lv_color_hex(0xF1F5F9), 0);
+    lv_obj_set_style_text_align(caption_label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_bg_opa(caption_label, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_text_font(caption_label, LV_FONT_DEFAULT, 0);
+    lv_obj_set_pos(caption_label, 34, 160);
+    lv_obj_set_size(caption_label, 172, 48);
+    lv_label_set_text(caption_label, "");
+    lv_obj_add_flag(caption_label, LV_OBJ_FLAG_HIDDEN);
+
     last_interaction_ms = millis();
 }
 
@@ -213,8 +229,43 @@ void eyes_set_brightness(uint8_t pct) {
     ledcWrite(BLK_LEDC_CH, duty);
 }
 
+void eyes_show_text(const char* text, uint32_t duration_ms) {
+    if (!text || text[0] == '\0') return;
+    char clean[224];
+    size_t i = 0;
+    for (; i < 220 && text[i] != '\0'; ++i) {
+        char c = text[i];
+        clean[i] = (c == '\r' || c == '\n') ? ' ' : c;
+    }
+    clean[i] = '\0';
+
+    uint32_t now = millis();
+    uint32_t dur = duration_ms;
+    if (dur == 0) {
+        dur = 4500U + static_cast<uint32_t>(i) * 95U;
+        if (dur < 5000U) dur = 5000U;
+        if (dur > 18000U) dur = 18000U;
+    }
+
+    portENTER_CRITICAL(&mood_mux);
+    strncpy(pending_caption, clean, sizeof(pending_caption) - 1);
+    pending_caption[sizeof(pending_caption) - 1] = '\0';
+    caption_dirty = true;
+    caption_expire_ms = now + dur;
+    last_interaction_ms = now;
+    if (target_mood == EyeMood::NEUTRAL) {
+        target_mood = EyeMood::SPEAKING;
+        mood_expire_ms = now + min(dur, static_cast<uint32_t>(3500U));
+    }
+    portEXIT_CRITICAL(&mood_mux);
+}
+
 void eyes_update() {
     uint32_t now = millis();
+
+    char cap_buf[224];
+    bool cap_dirty = false;
+    uint32_t cap_exp = 0;
 
     portENTER_CRITICAL(&mood_mux);
     EyeMood mood = target_mood;
@@ -227,7 +278,35 @@ void eyes_update() {
         mood_expire_ms = 0;
         has_expire = false;
     }
+    if (caption_dirty) {
+        strncpy(cap_buf, pending_caption, sizeof(cap_buf) - 1);
+        cap_buf[sizeof(cap_buf) - 1] = '\0';
+        caption_dirty = false;
+        cap_dirty = true;
+    }
+    cap_exp = caption_expire_ms;
+    if (cap_exp > 0 && static_cast<int32_t>(now - cap_exp) >= 0) {
+        caption_expire_ms = 0;
+    }
     portEXIT_CRITICAL(&mood_mux);
+
+    if (cap_dirty && caption_label) {
+        size_t len = strlen(cap_buf);
+        if (len <= 68U) {
+            lv_label_set_long_mode(caption_label, LV_LABEL_LONG_WRAP);
+        } else {
+            lv_label_set_long_mode(caption_label, LV_LABEL_LONG_SCROLL_CIRCULAR);
+            lv_obj_set_style_anim_speed(caption_label, 32, 0);
+        }
+        lv_label_set_text(caption_label, cap_buf);
+        lv_obj_clear_flag(caption_label, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    bool caption_active = (cap_exp > 0 && static_cast<int32_t>(now - cap_exp) < 0);
+    if (!caption_active && cap_exp > 0 && caption_label) {
+        lv_obj_add_flag(caption_label, LV_OBJ_FLAG_HIDDEN);
+    }
+    caption_lift = lerp_f(caption_lift, caption_active ? 1.0f : 0.0f, 0.22f);
 
     if (desired_color != applied_color_hex) {
         applied_color_hex = desired_color;
@@ -396,15 +475,16 @@ void eyes_update() {
     float l_persp = 1.0f - 0.07f * turn;
     float r_persp = 1.0f + 0.07f * turn;
 
+    float cap_scale = 1.0f - 0.15f * caption_lift;
     int lw = max(6, static_cast<int>(cur_geo.lw * l_persp));
-    int lh = max(6, static_cast<int>(cur_geo.lh * l_persp * blink_scale));
+    int lh = max(6, static_cast<int>(cur_geo.lh * l_persp * cap_scale * blink_scale));
     int rw = max(6, static_cast<int>(cur_geo.rw * r_persp));
-    int rh = max(6, static_cast<int>(cur_geo.rh * r_persp * blink_scale));
+    int rh = max(6, static_cast<int>(cur_geo.rh * r_persp * cap_scale * blink_scale));
 
     int lx = cx - eye_gap - lw / 2 + static_cast<int>(cur_geo.offset_x);
-    int ly = cy - lh / 2 + static_cast<int>(cur_geo.offset_y);
+    int ly = cy - lh / 2 + static_cast<int>(cur_geo.offset_y - 24.0f * caption_lift);
     int rx = cx + eye_gap - rw / 2 + static_cast<int>(cur_geo.offset_x);
-    int ry = cy - rh / 2 + static_cast<int>(cur_geo.offset_y);
+    int ry = cy - rh / 2 + static_cast<int>(cur_geo.offset_y - 24.0f * caption_lift);
 
     int rad = max(4, static_cast<int>(cur_geo.radius));
     lv_obj_set_pos(left_eye, lx, ly);

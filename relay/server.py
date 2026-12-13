@@ -301,6 +301,13 @@ class RelayServer:
             }
         elif op == "stop":
             cmd = {"t": "cmd", "seq": self.next_seq(), "op": "stop"}
+        elif op == "say":
+            text = " ".join(str(body.get("text", "")).splitlines()).strip()[:220]
+            if not text:
+                raise ValueError("Text cannot be empty")
+            cmd = {"t": "cmd", "seq": self.next_seq(), "op": "say", "text": text}
+            if body.get("ms") is not None:
+                cmd["ms"] = max(1000, min(30000, int(body["ms"])))
         else:
             raise ValueError(f"Unsupported command op: {op}")
 
@@ -425,6 +432,11 @@ class RelayServer:
                         )
                 elif isinstance(event, TextReplyEvent):
                     logger.info("AI text reply: %s", event.text)
+                    caption = " ".join(event.text.splitlines()).strip()[:220]
+                    if caption:
+                        await websocket.send(
+                            json.dumps({"t": "cmd", "seq": self.next_seq(), "op": "say", "text": caption})
+                        )
 
         up_task = asyncio.create_task(uplink_loop())
         down_task = asyncio.create_task(downlink_loop())

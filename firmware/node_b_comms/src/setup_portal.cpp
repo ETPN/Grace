@@ -262,6 +262,7 @@ summary{cursor:pointer;font-size:12px;color:var(--m)}
     <div class="r" id="chat-box">
       <input id="chat-in" placeholder="Say hi or ask Grace to smile..." style="flex:1"/>
       <button class="p" onclick="sendChat()">Send</button>
+      <button onclick="showOnScreen()" title="Show text under Grace's eyes">Display</button>
     </div>
     <div id="chat-out" class="msg"></div>
   </div>
@@ -543,6 +544,11 @@ async function sendChat(){
   const r=await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({prompt:t})});
   const d=await r.json();document.getElementById("chat-out").textContent=d.reply||d.error||"Done";
 }
+async function showOnScreen(){
+  const t=document.getElementById("chat-in").value.trim();if(!t)return;
+  await fetch("/api/say",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:t})});
+  document.getElementById("chat-out").textContent="Displayed under Grace's eyes!";
+}
 function battPct(v){
   if(!v||v<=0)return 0;
   const c=v>5?v/2:v;
@@ -713,11 +719,26 @@ void handle_chat() {
         return;
     }
     String reply = direct_ai_prompt(doc["prompt"].as<const char*>());
+    if (!reply.isEmpty()) {
+        uart_send_say(reply.c_str());
+    }
     JsonDocument res;
     res["reply"] = reply;
     String out;
     serializeJson(res, out);
     server.send(200, "application/json", out);
+}
+
+void handle_say() {
+    JsonDocument doc;
+    if (deserializeJson(doc, server.arg("plain")) || doc["text"].isNull()) {
+        server.send(400, "application/json", "{\"ok\":false}");
+        return;
+    }
+    const char* txt = doc["text"] | "";
+    uint32_t ms = doc["ms"] | 0;
+    uart_send_say(txt, ms);
+    server.send(200, "application/json", "{\"ok\":true}");
 }
 
 void handle_save() {
@@ -779,6 +800,7 @@ void setup_portal_init() {
     server.on("/api/status", HTTP_GET, handle_get_status);
     server.on("/api/face", HTTP_POST, handle_face);
     server.on("/api/chat", HTTP_POST, handle_chat);
+    server.on("/api/say", HTTP_POST, handle_say);
     server.on("/api/save", HTTP_POST, handle_save);
     server.onNotFound([]() {
         if (ap_active) {

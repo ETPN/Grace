@@ -55,6 +55,28 @@ inline void uart_send_color(const char* hex) {
     uart_send_json_line(buf, n);
 }
 
+inline void uart_send_say(const char* text, uint32_t ms = 0) {
+    if (!text || text[0] == '\0') return;
+    char clipped[221];
+    size_t i = 0;
+    for (; i < 220 && text[i] != '\0'; ++i) {
+        char c = text[i];
+        clipped[i] = (c == '\r' || c == '\n') ? ' ' : c;
+    }
+    clipped[i] = '\0';
+
+    JsonDocument doc;
+    doc["t"] = "cmd";
+    doc["seq"] = g_uart1_seq++;
+    doc["op"] = "say";
+    doc["text"] = clipped;
+    if (ms >= 1000) doc["ms"] = ms;
+
+    char buf[320];
+    size_t n = serializeJson(doc, buf, sizeof(buf));
+    uart_send_json_line(buf, n);
+}
+
 inline void uart_send_net_status(bool online) {
     JsonDocument doc;
     doc["t"] = "cmd";

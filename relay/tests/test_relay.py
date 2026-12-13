@@ -25,6 +25,7 @@ from music_auth import MusicAuthManager  # noqa: E402
 from providers import (  # noqa: E402
     PROVIDER_REGISTRY,
     AudioChunkEvent,
+    TextReplyEvent,
     ToolCallEvent,
     create_provider_session,
     list_providers,
@@ -724,3 +725,38 @@ async def test_music_oauth_device_and_spotify_flows(tmp_path: Path, monkeypatch:
     assert mgr.get_status()["spotify_connected"] is True
     assert mgr.disconnect_spotify()["status"] == "disconnected"
     assert mgr.get_status()["spotify_connected"] is False
+
+
+@pytest.mark.asyncio
+async def test_text_reply_sends_say_command() -> None:
+    class TextOnlySession:
+        async def send_audio(self, pcm_bytes: bytes) -> None:
+            return None
+
+        async def send_jpeg(self, jpeg_bytes: bytes) -> None:
+            return None
+
+        async def send_event(self, event: dict[str, Any]) -> None:
+            return None
+
+        async def send_tool_response(self, call_id: str, name: str, result: dict[str, Any]) -> None:
+            return None
+
+        async def receive_events(self):
+            yield TextReplyEvent(text="Hello from Grace!\nLine 2")
+
+    @asynccontextmanager
+    async def text_factory():
+        yield TextOnlySession()
+
+    relay = RelayServer(session_factory=text_factory)
+    async with serve(relay.handle_client, "127.0.0.1", 0) as ws_server:
+        port = ws_server.sockets[0].getsockname()[1]
+        async with websockets.connect(f"ws://127.0.0.1:{port}", proxy=None) as client:
+            cmd = json.loads(await asyncio.wait_for(client.recv(), timeout=2.0))
+            assert cmd == {
+                "t": "cmd",
+                "seq": 1,
+                "op": "say",
+                "text": "Hello from Grace! Line 2",
+            }

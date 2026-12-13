@@ -64,13 +64,98 @@ lv_obj_t* left_lid    = nullptr;
 lv_obj_t* right_lid   = nullptr;
 lv_obj_t* left_cheek  = nullptr;
 lv_obj_t* right_cheek = nullptr;
+lv_obj_t* caption_label = nullptr;
 
 portMUX_TYPE mood_mux = portMUX_INITIALIZER_UNLOCKED;
 volatile LocalMood target_mood = LocalMood::NEUTRAL;
 volatile uint32_t mood_expire_ms = 0;
 volatile uint32_t target_color_hex = DEFAULT_EYE_HEX;
 volatile uint32_t last_interaction_ms = 0;
+char pending_caption[224] = "";
+volatile bool caption_dirty = false;
+volatile uint32_t caption_expire_ms = 0;
+float caption_lift = 0.0f;
 uint32_t applied_color_hex = DEFAULT_EYE_HEX;
+LocalMood last_chirp_mood = LocalMood::NEUTRAL;
+
+#ifdef BUZZER_PIN
+constexpr uint8_t BUZZER_LEDC_CH = 2;
+struct ChirpStep {
+    uint16_t freq;
+    uint16_t ms;
+};
+ChirpStep chirp_queue[4] = {};
+uint8_t chirp_count = 0;
+uint8_t chirp_idx = 0;
+uint32_t chirp_step_end_ms = 0;
+
+void start_chirp(const ChirpStep* steps, uint8_t count) {
+    if (!steps || count == 0) return;
+    if (count > 4) count = 4;
+    for (uint8_t i = 0; i < count; ++i) chirp_queue[i] = steps[i];
+    chirp_count = count;
+    chirp_idx = 0;
+    chirp_step_end_ms = millis() + chirp_queue[0].ms;
+    ledcWriteTone(BUZZER_LEDC_CH, chirp_queue[0].freq);
+}
+
+void trigger_mood_chirp(LocalMood mood) {
+    switch (mood) {
+        case LocalMood::HAPPY: {
+            static const ChirpStep s[] = {{980, 70}, {1320, 70}, {1760, 110}};
+            start_chirp(s, 3);
+            break;
+        }
+        case LocalMood::CURIOUS: {
+            static const ChirpStep s[] = {{680, 75}, {1080, 110}};
+            start_chirp(s, 2);
+            break;
+        }
+        case LocalMood::STARTLED: {
+            static const ChirpStep s[] = {{1650, 55}, {2100, 95}};
+            start_chirp(s, 2);
+            break;
+        }
+        case LocalMood::ANGRY: {
+            static const ChirpStep s[] = {{260, 90}, {190, 120}};
+            start_chirp(s, 2);
+            break;
+        }
+        case LocalMood::SLEEPY: {
+            static const ChirpStep s[] = {{520, 90}, {360, 130}};
+            start_chirp(s, 2);
+            break;
+        }
+        case LocalMood::SPEAKING: {
+            static const ChirpStep s[] = {{880, 55}, {1180, 80}};
+            start_chirp(s, 2);
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+void tick_chirp(uint32_t now_ms) {
+    if (chirp_idx >= chirp_count) return;
+    if (static_cast<int32_t>(now_ms - chirp_step_end_ms) >= 0) {
+        chirp_idx++;
+        if (chirp_idx < chirp_count) {
+            chirp_step_end_ms = now_ms + chirp_queue[chirp_idx].ms;
+            ledcWriteTone(BUZZER_LEDC_CH, chirp_queue[chirp_idx].freq);
+        } else {
+            ledcWriteTone(BUZZER_LEDC_CH, 0);
+        }
+    }
+}
+#endif
+
+#ifdef ANALOG_MIC_PIN
+uint32_t next_mic_sample_ms = 0;
+uint32_t mic_boot_ms = 0;
+uint32_t mic_cooldown_until_ms = 0;
+float mic_floor = 120.0f;
+#endif
 
 enum class IdlePhase : uint8_t {
     AWAKE = 0,
@@ -259,6 +344,17 @@ void local_eyes_init() {
     onboard_led.setBrightness(36);
     onboard_led.show();
 #endif
+#ifdef BUZZER_PIN
+    ledcSetup(BUZZER_LEDC_CH, 2000, 8);
+    ledcAttachPin(BUZZER_PIN, BUZZER_LEDC_CH);
+    ledcWriteTone(BUZZER_LEDC_CH, 0);
+#endif
+#ifdef ANALOG_MIC_PIN
+    analogReadResolution(12);
+    analogSetPinAttenuation(ANALOG_MIC_PIN, ADC_11db);
+    pinMode(ANALOG_MIC_PIN, INPUT_PULLDOWN);
+    mic_boot_ms = millis();
+#endif
 
 #ifdef TFT_BL
     pinMode(TFT_BL, OUTPUT);
@@ -306,6 +402,22 @@ void local_eyes_init() {
 
     make_eye(left_eye, left_lid, left_cheek);
     make_eye(right_eye, right_lid, right_cheek);
+
+    caption_label = lv_label_create(scr);
+    lv_obj_set_style_text_color(caption_label, lv_color_hex(0xF1F5F9), 0);
+    lv_obj_set_style_text_align(caption_label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_bg_opa(caption_label, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_text_font(caption_label, (DISP_H < 200) ? &lv_font_montserrat_12 : &lv_font_montserrat_14, 0);
+    if (DISP_H < 200) {
+        lv_obj_set_pos(caption_label, 6, DISP_H - 42);
+        lv_obj_set_size(caption_label, DISP_W - 12, 38);
+    } else {
+        lv_obj_set_pos(caption_label, 34, 160);
+        lv_obj_set_size(caption_label, 172, 48);
+    }
+    lv_label_set_text(caption_label, "");
+    lv_obj_add_flag(caption_label, LV_OBJ_FLAG_HIDDEN);
+
     last_interaction_ms = millis();
 }
 
@@ -330,6 +442,37 @@ void local_eyes_set_color_hex(const char* hex_str) {
     portEXIT_CRITICAL(&mood_mux);
 }
 
+void local_eyes_show_text(const char* text, uint32_t duration_ms) {
+    if (!text || text[0] == '\0') return;
+    char clean[224];
+    size_t i = 0;
+    for (; i < 220 && text[i] != '\0'; ++i) {
+        char c = text[i];
+        clean[i] = (c == '\r' || c == '\n') ? ' ' : c;
+    }
+    clean[i] = '\0';
+
+    uint32_t now = millis();
+    uint32_t dur = duration_ms;
+    if (dur == 0) {
+        dur = 4500U + static_cast<uint32_t>(i) * 95U;
+        if (dur < 5000U) dur = 5000U;
+        if (dur > 18000U) dur = 18000U;
+    }
+
+    portENTER_CRITICAL(&mood_mux);
+    strncpy(pending_caption, clean, sizeof(pending_caption) - 1);
+    pending_caption[sizeof(pending_caption) - 1] = '\0';
+    caption_dirty = true;
+    caption_expire_ms = now + dur;
+    last_interaction_ms = now;
+    if (target_mood == LocalMood::NEUTRAL) {
+        target_mood = LocalMood::SPEAKING;
+        mood_expire_ms = now + min(dur, static_cast<uint32_t>(3500U));
+    }
+    portEXIT_CRITICAL(&mood_mux);
+}
+
 void local_eyes_handle_json(const char* line, size_t len) {
     if (!line || len == 0) return;
     JsonDocument doc;
@@ -346,11 +489,19 @@ void local_eyes_handle_json(const char* line, size_t len) {
         if (!doc["hex"].isNull()) {
             local_eyes_set_color_hex(doc["hex"].as<const char*>());
         }
+    } else if (strcmp(op, "say") == 0) {
+        const char* txt = doc["text"] | "";
+        uint32_t ms = doc["ms"] | 0;
+        local_eyes_show_text(txt, ms);
     }
 }
 
 void local_eyes_update() {
     uint32_t now = millis();
+
+    char cap_buf[224];
+    bool cap_dirty = false;
+    uint32_t cap_exp = 0;
 
     portENTER_CRITICAL(&mood_mux);
     LocalMood mood = target_mood;
@@ -363,7 +514,36 @@ void local_eyes_update() {
         mood_expire_ms = 0;
         has_expire = false;
     }
+    if (caption_dirty) {
+        strncpy(cap_buf, pending_caption, sizeof(cap_buf) - 1);
+        cap_buf[sizeof(cap_buf) - 1] = '\0';
+        caption_dirty = false;
+        cap_dirty = true;
+    }
+    cap_exp = caption_expire_ms;
+    if (cap_exp > 0 && static_cast<int32_t>(now - cap_exp) >= 0) {
+        caption_expire_ms = 0;
+    }
     portEXIT_CRITICAL(&mood_mux);
+
+    if (cap_dirty && caption_label) {
+        size_t len = strlen(cap_buf);
+        size_t wrap_limit = (DISP_W < 200) ? 44U : 68U;
+        if (len <= wrap_limit) {
+            lv_label_set_long_mode(caption_label, LV_LABEL_LONG_WRAP);
+        } else {
+            lv_label_set_long_mode(caption_label, LV_LABEL_LONG_SCROLL_CIRCULAR);
+            lv_obj_set_style_anim_speed(caption_label, 32, 0);
+        }
+        lv_label_set_text(caption_label, cap_buf);
+        lv_obj_clear_flag(caption_label, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    bool caption_active = (cap_exp > 0 && static_cast<int32_t>(now - cap_exp) < 0);
+    if (!caption_active && cap_exp > 0 && caption_label) {
+        lv_obj_add_flag(caption_label, LV_OBJ_FLAG_HIDDEN);
+    }
+    caption_lift = lerp_f(caption_lift, caption_active ? 1.0f : 0.0f, 0.22f);
 
     if (desired_color != applied_color_hex) {
         applied_color_hex = desired_color;
@@ -371,6 +551,52 @@ void local_eyes_update() {
         lv_obj_set_style_bg_color(left_eye, c, 0);
         lv_obj_set_style_bg_color(right_eye, c, 0);
     }
+
+#ifdef ANALOG_MIC_PIN
+    if (now >= next_mic_sample_ms) {
+        next_mic_sample_ms = now + 40U;
+        int min_v = 4095, max_v = 0;
+        long sum_v = 0;
+        for (int s = 0; s < 8; ++s) {
+            int v = analogRead(ANALOG_MIC_PIN);
+            if (v < min_v) min_v = v;
+            if (v > max_v) max_v = v;
+            sum_v += v;
+        }
+        int avg_v = static_cast<int>(sum_v / 8);
+        int pp = max_v - min_v;
+        if (avg_v > 400 && avg_v < 3700) {
+            if (now - mic_boot_ms < 2500U) {
+                mic_floor = mic_floor * 0.85f + static_cast<float>(pp) * 0.15f;
+            } else {
+                int thresh = max(650, static_cast<int>(mic_floor * 3.0f));
+                if (pp > thresh && static_cast<int32_t>(now - mic_cooldown_until_ms) >= 0) {
+                    mic_cooldown_until_ms = now + 3000U;
+                    if (pp > 1600) {
+                        local_eyes_set_mood("startled", 1500);
+                    } else {
+                        local_eyes_set_mood("curious", 2200);
+                    }
+                    portENTER_CRITICAL(&mood_mux);
+                    mood = target_mood;
+                    interacted_at = now;
+                    has_expire = (mood_expire_ms > 0);
+                    portEXIT_CRITICAL(&mood_mux);
+                } else if (pp <= thresh) {
+                    mic_floor = mic_floor * 0.96f + static_cast<float>(pp) * 0.04f;
+                }
+            }
+        }
+    }
+#endif
+
+#ifdef BUZZER_PIN
+    if (mood != last_chirp_mood) {
+        last_chirp_mood = mood;
+        trigger_mood_chirp(mood);
+    }
+    tick_chirp(now);
+#endif
 
     LocalMood display_mood = mood;
     bool is_dozing = false;
@@ -529,13 +755,14 @@ void local_eyes_update() {
     float l_persp = 1.0f - 0.07f * turn;
     float r_persp = 1.0f + 0.07f * turn;
 
+    float cap_scale = 1.0f - 0.15f * caption_lift;
     int lw = max(6, static_cast<int>(cur_geo.lw * EYE_SCALE * l_persp));
-    int lh = max(6, static_cast<int>(cur_geo.lh * EYE_SCALE * l_persp * blink_scale));
+    int lh = max(6, static_cast<int>(cur_geo.lh * EYE_SCALE * l_persp * cap_scale * blink_scale));
     int rw = max(6, static_cast<int>(cur_geo.rw * EYE_SCALE * r_persp));
-    int rh = max(6, static_cast<int>(cur_geo.rh * EYE_SCALE * r_persp * blink_scale));
+    int rh = max(6, static_cast<int>(cur_geo.rh * EYE_SCALE * r_persp * cap_scale * blink_scale));
 
     int off_x = static_cast<int>(cur_geo.offset_x * GAP_SCALE);
-    int off_y = static_cast<int>(cur_geo.offset_y * EYE_SCALE);
+    int off_y = static_cast<int>((cur_geo.offset_y - 24.0f * caption_lift) * EYE_SCALE);
     int lx = cx - eye_gap - lw / 2 + off_x;
     int ly = cy - lh / 2 + off_y;
     int rx = cx + eye_gap - rw / 2 + off_x;
@@ -590,6 +817,7 @@ void local_eyes_init() {}
 void local_eyes_update() {}
 void local_eyes_set_mood(const char*, uint32_t) {}
 void local_eyes_set_color_hex(const char*) {}
+void local_eyes_show_text(const char*, uint32_t) {}
 void local_eyes_handle_json(const char*, size_t) {}
 
 #endif
