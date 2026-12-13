@@ -4,6 +4,7 @@
 
 #include <TFT_eSPI.h>
 #include <lvgl.h>
+#include <math.h>
 
 namespace {
 
@@ -23,6 +24,9 @@ lv_obj_t* left_lid    = nullptr;
 lv_obj_t* right_lid   = nullptr;
 lv_obj_t* left_cheek  = nullptr;
 lv_obj_t* right_cheek = nullptr;
+lv_obj_t* heart_l[3]  = {};
+lv_obj_t* heart_r[3]  = {};
+lv_obj_t* chev_bars[4] = {};
 lv_obj_t* caption_label = nullptr;
 
 portMUX_TYPE mood_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -117,11 +121,11 @@ EyeGeometry target_geometry_for(EyeMood mood, uint32_t now_ms) {
             g.radius = 22;
             break;
         case EyeMood::ANGRY:
-            g.lw = 66; g.lh = 60;
-            g.rw = 66; g.rh = 60;
-            g.lid_top_l = 24; g.lid_top_r = 24;
-            g.brow_angle_l = 180;
-            g.brow_angle_r = -180;
+            g.lw = 66; g.lh = 64;
+            g.rw = 66; g.rh = 64;
+            g.lid_top_l = 28; g.lid_top_r = 28;
+            g.brow_angle_l = 220;
+            g.brow_angle_r = -220;
             g.radius = 10;
             break;
         case EyeMood::SAD:
@@ -169,6 +173,43 @@ EyeGeometry target_geometry_for(EyeMood mood, uint32_t now_ms) {
 
 float lerp_f(float a, float b, float t) {
     return a + (b - a) * t;
+}
+
+void set_hidden(lv_obj_t* obj, bool hide) {
+    if (!obj) return;
+    if (lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN) != hide) {
+        if (hide) lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+        else      lv_obj_clear_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+void place_heart(lv_obj_t* parts[3], int hx, int hy, int s) {
+    s = max(12, s & ~1);
+    lv_obj_set_pos(parts[0], hx - s / 2, hy - s / 2);
+    lv_obj_set_size(parts[0], s, s);
+    lv_obj_set_style_radius(parts[0], max(2, s / 10), 0);
+    lv_obj_set_style_transform_pivot_x(parts[0], s / 2, 0);
+    lv_obj_set_style_transform_pivot_y(parts[0], s / 2, 0);
+    lv_obj_set_style_transform_angle(parts[0], 450, 0);
+
+    int dx = static_cast<int>(roundf(0.36f * s));
+    int dy = static_cast<int>(roundf(0.34f * s));
+    lv_obj_set_pos(parts[1], hx - dx - s / 2, hy - dy - s / 2);
+    lv_obj_set_size(parts[1], s, s);
+    lv_obj_set_style_radius(parts[1], LV_RADIUS_CIRCLE, 0);
+
+    lv_obj_set_pos(parts[2], hx + dx - s / 2, hy - dy - s / 2);
+    lv_obj_set_size(parts[2], s, s);
+    lv_obj_set_style_radius(parts[2], LV_RADIUS_CIRCLE, 0);
+}
+
+void place_bar(lv_obj_t* bar, int bx, int by, int w, int t, int16_t angle_tenths) {
+    lv_obj_set_pos(bar, bx - w / 2, by - t / 2);
+    lv_obj_set_size(bar, w, t);
+    lv_obj_set_style_radius(bar, t / 2, 0);
+    lv_obj_set_style_transform_pivot_x(bar, w / 2, 0);
+    lv_obj_set_style_transform_pivot_y(bar, t / 2, 0);
+    lv_obj_set_style_transform_angle(bar, angle_tenths, 0);
 }
 
 } // namespace
@@ -220,6 +261,22 @@ void eyes_init() {
 
     make_eye(left_eye, left_lid, left_cheek);
     make_eye(right_eye, right_lid, right_cheek);
+
+    auto make_prim = [&](uint32_t hex) {
+        lv_obj_t* obj = lv_obj_create(scr);
+        lv_obj_remove_style_all(obj);
+        lv_obj_set_style_bg_color(obj, lv_color_hex(hex), 0);
+        lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
+        lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+        return obj;
+    };
+    for (int i = 0; i < 3; ++i) {
+        heart_l[i] = make_prim(0xFF2D78);
+        heart_r[i] = make_prim(0xFF2D78);
+    }
+    for (int i = 0; i < 4; ++i) {
+        chev_bars[i] = make_prim(DEFAULT_EYE_COLOR_HEX);
+    }
 
     caption_label = lv_label_create(scr);
     lv_obj_set_style_text_color(caption_label, lv_color_hex(0xF1F5F9), 0);
@@ -349,6 +406,9 @@ void eyes_update() {
         lv_color_t c = lv_color_hex(desired_color);
         lv_obj_set_style_bg_color(left_eye, c, 0);
         lv_obj_set_style_bg_color(right_eye, c, 0);
+        for (int i = 0; i < 4; ++i) {
+            if (chev_bars[i]) lv_obj_set_style_bg_color(chev_bars[i], c, 0);
+        }
     }
 
     EyeMood display_mood = mood;
@@ -504,58 +564,102 @@ void eyes_update() {
     const int cx = DISPLAY_WIDTH / 2;
     const int cy = DISPLAY_HEIGHT / 2;
     const int eye_gap = 42;
-
-    float turn = cur_geo.offset_x / 26.0f;
-    if (turn > 1.0f) turn = 1.0f;
-    if (turn < -1.0f) turn = -1.0f;
-    float l_persp = 1.0f - 0.07f * turn;
-    float r_persp = 1.0f + 0.07f * turn;
-
     float cap_scale = 1.0f - 0.15f * caption_lift;
-    int lw = max(6, static_cast<int>(cur_geo.lw * l_persp));
-    int lh = max(6, static_cast<int>(cur_geo.lh * l_persp * cap_scale * blink_scale));
-    int rw = max(6, static_cast<int>(cur_geo.rw * r_persp));
-    int rh = max(6, static_cast<int>(cur_geo.rh * r_persp * cap_scale * blink_scale));
 
-    int lx = cx - eye_gap - lw / 2 + static_cast<int>(cur_geo.offset_x);
-    int ly = cy - lh / 2 + static_cast<int>(cur_geo.offset_y - 24.0f * caption_lift);
-    int rx = cx + eye_gap - rw / 2 + static_cast<int>(cur_geo.offset_x);
-    int ry = cy - rh / 2 + static_cast<int>(cur_geo.offset_y - 24.0f * caption_lift);
+    bool show_hearts = (display_mood == EyeMood::LOVE);
+    bool show_chevs  = (display_mood == EyeMood::FRUSTRATED);
+    bool show_normal = (!show_hearts && !show_chevs);
 
-    int rad = max(4, static_cast<int>(cur_geo.radius));
-    lv_obj_set_pos(left_eye, lx, ly);
-    lv_obj_set_size(left_eye, lw, lh);
-    lv_obj_set_style_radius(left_eye, rad, 0);
+    set_hidden(left_eye,    !show_normal);
+    set_hidden(right_eye,   !show_normal);
+    set_hidden(left_lid,    !show_normal);
+    set_hidden(right_lid,   !show_normal);
+    set_hidden(left_cheek,  !show_normal);
+    set_hidden(right_cheek, !show_normal);
+    for (int i = 0; i < 3; ++i) {
+        set_hidden(heart_l[i], !show_hearts);
+        set_hidden(heart_r[i], !show_hearts);
+    }
+    for (int i = 0; i < 4; ++i) {
+        set_hidden(chev_bars[i], !show_chevs);
+    }
 
-    lv_obj_set_pos(right_eye, rx, ry);
-    lv_obj_set_size(right_eye, rw, rh);
-    lv_obj_set_style_radius(right_eye, rad, 0);
+    if (show_hearts) {
+        float phase = fmodf(now * 0.00125f, 1.0f);
+        float b1 = expf(-powf((phase - 0.14f) / 0.055f, 2.0f));
+        float b2 = 0.72f * expf(-powf((phase - 0.31f) / 0.055f, 2.0f));
+        float beat = 1.0f + 0.16f * (b1 + b2);
+        int s = max(12, static_cast<int>(38.0f * cap_scale * beat) & ~1);
+        int hy = cy + static_cast<int>(-4.0f - 24.0f * caption_lift) + static_cast<int>(s * 0.10f);
+        place_heart(heart_l, cx - eye_gap, hy, s);
+        place_heart(heart_r, cx + eye_gap, hy, s);
+    } else if (show_chevs) {
+        float jx = 2.5f * sinf(now * 0.055f);
+        float jy = 1.4f * cosf(now * 0.043f);
+        float squeeze = 1.0f - 0.06f * (0.5f + 0.5f * sinf(now * 0.018f));
+        int bar_w = max(18, static_cast<int>(56.0f * cap_scale * squeeze));
+        int bar_t = max(6, static_cast<int>(13.0f * cap_scale));
+        int half_len = (bar_w - bar_t) / 2;
+        int dy_bar = max(4, static_cast<int>(roundf(half_len * 0.5f)));
+        int by = cy + static_cast<int>(jy - 24.0f * caption_lift);
+        int lcx = cx - eye_gap + static_cast<int>(jx);
+        int rcx = cx + eye_gap + static_cast<int>(jx);
+        place_bar(chev_bars[0], lcx, by - dy_bar, bar_w, bar_t,  300);
+        place_bar(chev_bars[1], lcx, by + dy_bar, bar_w, bar_t, -300);
+        place_bar(chev_bars[2], rcx, by - dy_bar, bar_w, bar_t, -300);
+        place_bar(chev_bars[3], rcx, by + dy_bar, bar_w, bar_t,  300);
+    } else {
+        float turn = cur_geo.offset_x / 26.0f;
+        if (turn > 1.0f) turn = 1.0f;
+        if (turn < -1.0f) turn = -1.0f;
+        float l_persp = 1.0f - 0.07f * turn;
+        float r_persp = 1.0f + 0.07f * turn;
 
-    // Upper eyelids (wider + pivoted for angled angry V-brows)
-    int lid_l_w = lw + 26;
-    int lid_l_h = max(0, static_cast<int>(cur_geo.lid_top_l));
-    lv_obj_set_pos(left_lid, lx - 13, ly - 10);
-    lv_obj_set_size(left_lid, lid_l_w, lid_l_h);
-    lv_obj_set_style_transform_pivot_x(left_lid, lid_l_w / 2, 0);
-    lv_obj_set_style_transform_pivot_y(left_lid, lid_l_h / 2, 0);
-    lv_obj_set_style_transform_angle(left_lid, static_cast<lv_coord_t>(cur_geo.brow_angle_l), 0);
+        int lw = max(6, static_cast<int>(cur_geo.lw * l_persp));
+        int lh = max(6, static_cast<int>(cur_geo.lh * l_persp * cap_scale * blink_scale));
+        int rw = max(6, static_cast<int>(cur_geo.rw * r_persp));
+        int rh = max(6, static_cast<int>(cur_geo.rh * r_persp * cap_scale * blink_scale));
 
-    int lid_r_w = rw + 26;
-    int lid_r_h = max(0, static_cast<int>(cur_geo.lid_top_r));
-    lv_obj_set_pos(right_lid, rx - 13, ry - 10);
-    lv_obj_set_size(right_lid, lid_r_w, lid_r_h);
-    lv_obj_set_style_transform_pivot_x(right_lid, lid_r_w / 2, 0);
-    lv_obj_set_style_transform_pivot_y(right_lid, lid_r_h / 2, 0);
-    lv_obj_set_style_transform_angle(right_lid, static_cast<lv_coord_t>(cur_geo.brow_angle_r), 0);
+        int lx = cx - eye_gap - lw / 2 + static_cast<int>(cur_geo.offset_x);
+        int ly = cy - lh / 2 + static_cast<int>(cur_geo.offset_y - 24.0f * caption_lift);
+        int rx = cx + eye_gap - rw / 2 + static_cast<int>(cur_geo.offset_x);
+        int ry = cy - rh / 2 + static_cast<int>(cur_geo.offset_y - 24.0f * caption_lift);
 
-    // Curved lower cheek crescents for HAPPY mood
-    int cheek_d_l = lw + 16;
-    int cheek_d_r = rw + 16;
-    int lift = static_cast<int>(cur_geo.cheek_lift);
-    lv_obj_set_pos(left_cheek, lx - 8, ly + lh + 2 - lift);
-    lv_obj_set_size(left_cheek, cheek_d_l, cheek_d_l);
-    lv_obj_set_pos(right_cheek, rx - 8, ry + rh + 2 - lift);
-    lv_obj_set_size(right_cheek, cheek_d_r, cheek_d_r);
+        int rad = max(4, static_cast<int>(cur_geo.radius));
+        lv_obj_set_pos(left_eye, lx, ly);
+        lv_obj_set_size(left_eye, lw, lh);
+        lv_obj_set_style_radius(left_eye, rad, 0);
+
+        lv_obj_set_pos(right_eye, rx, ry);
+        lv_obj_set_size(right_eye, rw, rh);
+        lv_obj_set_style_radius(right_eye, rad, 0);
+
+        // Upper eyelids (wider + pivoted for angled angry V-brows)
+        int lid_l_w = lw + 26;
+        int lid_l_h = max(0, static_cast<int>(cur_geo.lid_top_l));
+        lv_obj_set_pos(left_lid, lx - 13, ly - 10);
+        lv_obj_set_size(left_lid, lid_l_w, lid_l_h);
+        lv_obj_set_style_transform_pivot_x(left_lid, lid_l_w / 2, 0);
+        lv_obj_set_style_transform_pivot_y(left_lid, lid_l_h / 2, 0);
+        lv_obj_set_style_transform_angle(left_lid, static_cast<lv_coord_t>(cur_geo.brow_angle_l), 0);
+
+        int lid_r_w = rw + 26;
+        int lid_r_h = max(0, static_cast<int>(cur_geo.lid_top_r));
+        lv_obj_set_pos(right_lid, rx - 13, ry - 10);
+        lv_obj_set_size(right_lid, lid_r_w, lid_r_h);
+        lv_obj_set_style_transform_pivot_x(right_lid, lid_r_w / 2, 0);
+        lv_obj_set_style_transform_pivot_y(right_lid, lid_r_h / 2, 0);
+        lv_obj_set_style_transform_angle(right_lid, static_cast<lv_coord_t>(cur_geo.brow_angle_r), 0);
+
+        // Curved lower cheek crescents for HAPPY mood
+        int cheek_d_l = lw + 16;
+        int cheek_d_r = rw + 16;
+        int lift = static_cast<int>(cur_geo.cheek_lift);
+        lv_obj_set_pos(left_cheek, lx - 8, ly + lh + 2 - lift);
+        lv_obj_set_size(left_cheek, cheek_d_l, cheek_d_l);
+        lv_obj_set_pos(right_cheek, rx - 8, ry + rh + 2 - lift);
+        lv_obj_set_size(right_cheek, cheek_d_r, cheek_d_r);
+    }
 
     lv_timer_handler();
 }
