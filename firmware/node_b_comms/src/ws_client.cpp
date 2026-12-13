@@ -1,27 +1,19 @@
 #include "ws_client.h"
 #include "config.h"
 #include "audio_i2s.h"
+#include "uart_bridge.h"
 
 #include <WiFi.h>
 #include <WebSocketsClient.h>
-#include <ArduinoJson.h>
 
 namespace {
 
 WebSocketsClient ws;
+volatile bool ws_enabled = false;
 volatile bool ws_connected = false;
-uint32_t net_seq = 1;
 uint32_t last_net_hb_ms = 0;
 
 uint8_t tx_pcm_buf[1 + MIC_CHUNK_SAMPLES * sizeof(int16_t)];
-
-void forward_to_node_a(const uint8_t* payload, size_t length) {
-    if (!payload || length == 0) return;
-    Serial1.write(payload, length);
-    if (payload[length - 1] != '\n') {
-        Serial1.write('\n');
-    }
-}
 
 void on_ws_event(WStype_t type, uint8_t* payload, size_t length) {
     switch (type) {
@@ -37,7 +29,7 @@ void on_ws_event(WStype_t type, uint8_t* payload, size_t length) {
             break;
 
         case WStype_TEXT:
-            forward_to_node_a(payload, length);
+            uart_send_json_line(reinterpret_cast<const char*>(payload), length);
             break;
 
         case WStype_BIN:
@@ -53,17 +45,20 @@ void on_ws_event(WStype_t type, uint8_t* payload, size_t length) {
 
 } // namespace
 
-void ws_client_init() {
-    WiFi.mode(WIFI_STA);
-    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-
-    ws.begin(RELAY_HOST, RELAY_PORT, RELAY_PATH);
+void ws_client_init(const char* host, uint16_t port, const char* path) {
+    if (!host || host[0] == '\0') {
+        ws_enabled = false;
+        return;
+    }
+    ws_enabled = true;
+    ws.begin(host, port, path);
     ws.onEvent(on_ws_event);
     ws.setReconnectInterval(3000);
     ws.enableHeartbeat(15000, 3000, 2);
 }
 
 void ws_client_loop() {
+    if (!ws_enabled) return;
     ws.loop();
 
     uint32_t now = millis();
@@ -74,7 +69,7 @@ void ws_client_loop() {
 }
 
 bool ws_client_is_connected() {
-    return ws_connected && (WiFi.status() == WL_CONNECTED);
+    return ws_enabled && ws_connected && (WiFi.status() == WL_CONNECTED);
 }
 
 bool ws_send_pcm_frame(const int16_t* samples, size_t sample_count) {
@@ -105,11 +100,5 @@ bool ws_send_text_line(const char* line) {
 }
 
 void ws_send_net_status(bool online) {
-    JsonDocument doc;
-    doc["t"] = "cmd";
-    doc["seq"] = net_seq++;
-    doc["op"] = "net";
-    doc["online"] = online;
-    serializeJson(doc, Serial1);
-    Serial1.write('\n');
+    uart_send_net_status(online);
 }

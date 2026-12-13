@@ -14,6 +14,17 @@ size_t rx_len = 0;
 char usb_line[256];
 size_t usb_len = 0;
 
+bool parse_hex_color(const char* hex, uint32_t& out) {
+    if (!hex) return false;
+    if (hex[0] == '#') hex++;
+    if (strlen(hex) != 6) return false;
+    char* end = nullptr;
+    unsigned long val = strtoul(hex, &end, 16);
+    if (!end || *end != '\0') return false;
+    out = static_cast<uint32_t>(val & 0xFFFFFFUL);
+    return true;
+}
+
 void handle_command_line(const char* line) {
     JsonDocument doc;
     DeserializationError err = deserializeJson(doc, line);
@@ -41,7 +52,18 @@ void handle_command_line(const char* line) {
     if (strcmp(op, "emote") == 0) {
         const char* val = doc["val"] | "neutral";
         uint32_t ms = doc["ms"] | 0;
+        const char* color_str = doc["color"] | nullptr;
+        uint32_t rgb = 0;
+        if (color_str && parse_hex_color(color_str, rgb)) {
+            eyes_set_color(rgb);
+        }
         eyes_set_mood(parse_eye_mood(val), ms);
+    } else if (strcmp(op, "color") == 0) {
+        const char* hex_str = doc["hex"] | nullptr;
+        uint32_t rgb = 0;
+        if (hex_str && parse_hex_color(hex_str, rgb)) {
+            eyes_set_color(rgb);
+        }
     } else if (strcmp(op, "drive") == 0) {
         int l = doc["l"] | 0;
         int r = doc["r"] | 0;

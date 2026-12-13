@@ -39,6 +39,7 @@ from server import (  # noqa: E402
     LiveToolCall,
     RelayServer,
 )
+from web_ui import start_web_dashboard  # noqa: E402
 from tools import (  # noqa: E402
     ROBOT_TOOLS,
     get_anthropic_tools,
@@ -143,9 +144,9 @@ def test_translate_tool_calls_and_clamping() -> None:
         return seq
 
     emote_cmds = translate_tool_call(
-        "set_expression", {"mood": "happy", "duration_ms": 99999}, next_seq
+        "set_expression", {"mood": "happy", "duration_ms": 99999, "color": "#00ff66"}, next_seq
     )
-    assert emote_cmds == [{"t": "cmd", "seq": 1, "op": "emote", "val": "happy", "ms": 5000}]
+    assert emote_cmds == [{"t": "cmd", "seq": 1, "op": "emote", "val": "happy", "ms": 5000, "color": "#00FF66"}]
 
     drive_cmds = translate_tool_call(
         "move_treads", {"left": 900, "right": -900, "duration_ms": 5000}, next_seq
@@ -159,6 +160,9 @@ def test_translate_tool_calls_and_clamping() -> None:
         {"t": "cmd", "seq": 3, "op": "head", "deg": -20},
         {"t": "cmd", "seq": 4, "op": "lift", "deg": 90},
     ]
+
+    with pytest.raises(ValueError, match="Invalid hex color"):
+        translate_tool_call("set_expression", {"mood": "happy", "color": "not-a-color"}, next_seq)
 
     with pytest.raises(ValueError):
         translate_tool_call("unknown_tool", {}, next_seq)
@@ -445,6 +449,105 @@ async def test_relay_routes_control_music_tool_call() -> None:
     assert "open.spotify.com/search/lofi+beats" in opened_urls[0]
     assert mock_session.tool_responses[0][0] == "m1"
     assert mock_session.tool_responses[0][2]["status"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_web_dashboard_config_commands_and_music(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("AI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    env_file = tmp_path / ".env"
+
+    mock_session = MockLiveSession()
+
+    @asynccontextmanager
+    async def mock_factory():
+        try:
+            yield mock_session
+        finally:
+            mock_session.close()
+
+    relay = RelayServer(
+        session_factory=mock_factory,
+        music_factory=lambda send_pcm: MusicController(
+            on_pcm_chunk=send_pcm,
+            output_mode="robot",
+            open_url_fn=lambda url: True,
+        ),
+        env_path=env_file,
+    )
+
+    async def http_req(port: int, method: str, path: str, body: dict[str, Any] | None = None) -> tuple[int, str]:
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        payload = json.dumps(body).encode("utf-8") if body is not None else b""
+        req = (
+            f"{method} {path} HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{port}\r\n"
+            f"Content-Type: application/json\r\n"
+            f"Content-Length: {len(payload)}\r\n"
+            "Connection: close\r\n\r\n"
+        ).encode("ascii") + payload
+        writer.write(req)
+        await writer.drain()
+        raw = await reader.read()
+        writer.close()
+        await writer.wait_closed()
+        head, resp_body = raw.split(b"\r\n\r\n", 1)
+        status_code = int(head.split(b" ")[1])
+        return status_code, resp_body.decode("utf-8")
+
+    web_srv = await start_web_dashboard(relay, "127.0.0.1", 0)
+    web_port = web_srv.sockets[0].getsockname()[1]
+
+    try:
+        async with web_srv, serve(relay.handle_client, "127.0.0.1", 0) as ws_server:
+            ws_port = ws_server.sockets[0].getsockname()[1]
+
+            code, html = await http_req(web_port, "GET", "/")
+            assert code == 200
+            assert "WannaBeVector Relay" in html
+
+            code, cfg_raw = await http_req(web_port, "GET", "/api/config")
+            assert code == 200
+            cfg = json.loads(cfg_raw)
+            assert cfg["gemini_key_set"] is False
+
+            secret = "test_secret_api_key_12345"
+            code, updated_raw = await http_req(
+                web_port,
+                "POST",
+                "/api/config",
+                {"ai_provider": "gemini_live", "api_key": secret, "ai_model": "gemini-test"},
+            )
+            assert code == 200
+            assert secret not in updated_raw
+            updated = json.loads(updated_raw)
+            assert updated["gemini_key_set"] is True
+            assert "GEMINI_API_KEY=" + secret in env_file.read_text(encoding="utf-8")
+
+            async with websockets.connect(f"ws://127.0.0.1:{ws_port}", proxy=None) as client:
+                await client.send(json.dumps({"t": "stat", "vbat": 3.91, "mode": "ONLINE", "head": 0, "lift": 0}))
+                await asyncio.sleep(0.03)
+
+                code, cmd_resp = await http_req(web_port, "POST", "/api/command", {"op": "color", "hex": "#00FF66"})
+                assert code == 200
+                assert json.loads(cmd_resp)["delivered"] is True
+                ws_msg = json.loads(await asyncio.wait_for(client.recv(), timeout=2.0))
+                assert ws_msg == {"t": "cmd", "seq": 1, "op": "color", "hex": "#00FF66"}
+
+                code, mus_resp = await http_req(web_port, "POST", "/api/music", {"action": "set_output", "output": "pc"})
+                assert code == 200
+                assert json.loads(mus_resp)["output"] == "pc"
+
+                code, st_raw = await http_req(web_port, "GET", "/api/status")
+                st = json.loads(st_raw)
+                assert st["connected"] is True
+                assert st["current_eye_color"] == "#00FF66"
+                assert st["last_stat"]["vbat"] == 3.91
+                assert st["music_output"] == "pc"
+    finally:
+        pass
 
 
 @pytest.mark.asyncio

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import re
 from typing import Any, Callable
 
 ALLOWED_MOODS = frozenset(
@@ -45,6 +46,10 @@ CANONICAL_TOOLS: list[dict[str, Any]] = [
                 "duration_ms": {
                     "type": "integer",
                     "description": "Duration in ms (500-5000).",
+                },
+                "color": {
+                    "type": "string",
+                    "description": "Optional hex eye color like #00E5FF, #00FF66, #FFB300, or #C060FF.",
                 },
             },
             "required": ["mood"],
@@ -201,6 +206,19 @@ def get_anthropic_tools() -> list[dict[str, Any]]:
     ]
 
 
+_HEX_RE = re.compile(r"^#?[0-9A-Fa-f]{6}$")
+
+
+def normalize_hex_color(color: str) -> str:
+    """Validate and normalize a 24-bit RGB hex color to #RRGGBB."""
+    raw = str(color).strip()
+    if not _HEX_RE.match(raw):
+        raise ValueError(f"Invalid hex color: {color}")
+    if not raw.startswith("#"):
+        raw = f"#{raw}"
+    return raw.upper()
+
+
 def _clamp(value: int, low: int, high: int) -> int:
     return max(low, min(high, int(value)))
 
@@ -223,6 +241,8 @@ def translate_tool_call(
         }
         if "duration_ms" in args and args["duration_ms"] is not None:
             cmd["ms"] = _clamp(args["duration_ms"], EMOTE_MS_MIN, EMOTE_MS_MAX)
+        if "color" in args and args["color"] is not None and str(args["color"]).strip():
+            cmd["color"] = normalize_hex_color(str(args["color"]))
         return [cmd]
 
     if name == "move_treads":

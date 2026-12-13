@@ -26,12 +26,14 @@ Dual ESP32-S3 N16R8 Vector-style desktop robot with LVGL procedural eyes, hardwa
   - `TB6612FNG` dual tread driver + `HEAD_TILT` / `LIFT_ARM` 50 Hz servos
   - 4x active-LOW IR cliff sensors, `VL53L0X` ToF, `MPU6050` IMU, capacitive touch, battery ADC
   - Dedicated `task_safety` FreeRTOS reflex task + offline desk-pet behavior tree
-- **`firmware/node_b_comms/` (Node B — Comms, Audio & Vision, Wi-Fi ON):**
+- **`firmware/node_b_comms/` (Node B — Comms, Audio, Vision & Setup Portal, Wi-Fi ON):**
+  - **First-Boot Captive Wi-Fi Portal (`WannaBeVector-Setup` @ `192.168.4.1`) & `http://wannabevector.local`:** Scans 2.4 GHz Wi-Fi networks, saves credentials & settings to NVS flash, provides an offline/online **Eyes & Color Studio**, and switches between **Standalone Direct-Cloud** (no PC required) and **Optional LAN Relay**.
   - `INMP441` I2S0 mic (16 kHz mono -> WS `0x01`)
-  - `MAX98357A` I2S1 amp (24 kHz mono <- WS `0x01`)
+  - `NS4168` / `MAX98357A` I2S1 amp (24 kHz mono <- WS `0x01`)
   - `OV2640` DVP camera (320x240 JPEG @ 1 FPS -> WS `0x02`)
   - WebSocket client + 1 Mbps NDJSON UART1 bridge to Node A
-- **`relay/` (LAN Python Bridge — Any AI API):**
+- **`relay/` (Optional LAN Python Bridge & Web Dashboard — Any AI API):**
+  - **Relay Web Dashboard (`http://<PC-IP>:8080`):** Zero-code setup & live control UI for AI providers/API keys (saved safely to `relay/.env`), live eye color & mood studio, switchable music, and battery/event telemetry.
   - Pluggable `AIProvider` registry (`relay/providers/`) supporting:
     - `gemini_live`: Google Gemini Live API (native audio + vision + tools)
     - `openai_realtime`: OpenAI Realtime WebSocket API (native audio + tools)
@@ -117,9 +119,10 @@ Open Node A's Serial Monitor and type: `happy`, `curious`, `startled`, `angry`, 
 
 ## Setup, Build & Test
 
-### 1. Secrets & AI Provider (never commit!)
-- Copy `relay/.env.example` to `relay/.env`, pick `AI_PROVIDER` (`gemini_live`, `openai_realtime`, `openai_compat`, `anthropic`, or `offline`), and set your API key / `AI_BASE_URL`.
-- Copy `firmware/node_b_comms/src/secrets.h.example` to `firmware/node_b_comms/src/secrets.h` and set your Wi-Fi SSID, password, and relay IP.
+### 1. First-Boot Setup (No Code Edits Required!)
+- **Option 1 — Captive Wi-Fi Portal (Recommended):** Flash Node B, connect your phone/PC to the **`WannaBeVector-Setup`** Wi-Fi hotspot (`http://192.168.4.1`), click **Scan Wi-Fi** to pick your 2.4 GHz network, choose **Standalone Direct-Cloud** (no PC needed) or **Optional LAN Relay**, pick your eye color, and click **Save & Reboot**. Once on Wi-Fi, visit `http://wannabevector.local/`.
+- **Option 2 — Relay Web Dashboard:** Start `.\.venv\Scripts\python.exe relay\server.py` and open `http://localhost:8080` (or `http://<PC-IP>:8080`) in your browser to configure AI providers/keys, eye colors/moods, and music.
+- *(Manual fallback: copy `relay/.env.example` -> `relay/.env` and `firmware/node_b_comms/src/secrets.h.example` -> `firmware/node_b_comms/src/secrets.h`; both are gitignored.)*
 
 ### 2. Build Firmware
 ```powershell

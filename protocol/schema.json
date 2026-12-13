@@ -25,6 +25,7 @@
   },
   "oneOf": [
     { "$ref": "#/$defs/cmd_emote" },
+    { "$ref": "#/$defs/cmd_color" },
     { "$ref": "#/$defs/cmd_drive" },
     { "$ref": "#/$defs/cmd_head" },
     { "$ref": "#/$defs/cmd_lift" },
@@ -50,6 +51,10 @@
         "angry"
       ]
     },
+    "color_hex": {
+      "type": "string",
+      "pattern": "^#[0-9A-Fa-f]{6}$"
+    },
     "cmd_emote": {
       "type": "object",
       "required": ["t", "seq", "op", "val"],
@@ -58,7 +63,19 @@
         "seq": { "type": "integer", "minimum": 0 },
         "op": { "const": "emote" },
         "val": { "$ref": "#/$defs/mood_enum" },
-        "ms": { "type": "integer", "minimum": 500, "maximum": 5000 }
+        "ms": { "type": "integer", "minimum": 500, "maximum": 5000 },
+        "color": { "$ref": "#/$defs/color_hex" }
+      },
+      "additionalProperties": false
+    },
+    "cmd_color": {
+      "type": "object",
+      "required": ["t", "seq", "op", "hex"],
+      "properties": {
+        "t": { "const": "cmd" },
+        "seq": { "type": "integer", "minimum": 0 },
+        "op": { "const": "color" },
+        "hex": { "$ref": "#/$defs/color_hex" }
       },
       "additionalProperties": false
     },

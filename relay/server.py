@@ -7,6 +7,7 @@ import json
 import logging
 import os
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
@@ -22,7 +23,22 @@ from providers import (
     create_provider_session,
     resolve_provider_name,
 )
-from tools import translate_tool_call
+from tools import (
+    ALLOWED_MOODS,
+    DRIVE_MS_MIN,
+    DRIVE_MS_MAX,
+    EMOTE_MS_MAX,
+    EMOTE_MS_MIN,
+    HEAD_MAX,
+    HEAD_MIN,
+    LIFT_MAX,
+    LIFT_MIN,
+    SPEED_MAX,
+    SPEED_MIN,
+    normalize_hex_color,
+    translate_tool_call,
+)
+from web_ui import start_web_dashboard
 
 load_dotenv()
 
@@ -37,12 +53,36 @@ LiveToolCall = ToolCallEvent
 LiveSessionAdapter = AIProvider
 
 
-async def fallback_local_llm(context: dict[str, Any]) -> list[dict[str, Any]]:
-    """Stub hook invoked when the configured AI provider is offline or unreachable.
+def _is_key_set(env_name: str) -> bool:
+    val = os.getenv(env_name, "").strip()
+    return bool(val) and val != "your_api_key_here"
 
-    Replace this body with a local Ollama / llama.cpp call or set
-    AI_PROVIDER=openai_compat with AI_BASE_URL=http://localhost:11434/v1.
-    """
+
+def _write_env_updates(env_path: Path, updates: dict[str, str]) -> None:
+    existing_lines: list[str] = []
+    if env_path.exists():
+        existing_lines = env_path.read_text(encoding="utf-8").splitlines()
+
+    remaining = dict(updates)
+    new_lines: list[str] = []
+    for line in existing_lines:
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#") and "=" in stripped:
+            k = stripped.split("=", 1)[0].strip()
+            if k in remaining:
+                new_lines.append(f"{k}={remaining.pop(k)}")
+                continue
+        new_lines.append(line)
+
+    for k, v in remaining.items():
+        new_lines.append(f"{k}={v}")
+
+    env_path.parent.mkdir(parents=True, exist_ok=True)
+    env_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+
+
+async def fallback_local_llm(context: dict[str, Any]) -> list[dict[str, Any]]:
+    """Stub hook invoked when the configured AI provider is offline or unreachable."""
     logger.warning(
         "AI provider unavailable; fallback_local_llm triggered for %s",
         context.get("ev", context.get("type")),
@@ -56,7 +96,7 @@ async def fallback_local_llm(context: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 class RelayServer:
-    """Async WebSocket server bridging Node B to any AIProvider."""
+    """Async WebSocket server bridging Node B to any AIProvider + Web Dashboard."""
 
     def __init__(
         self,
@@ -64,16 +104,182 @@ class RelayServer:
         fallback_handler: Callable[[dict[str, Any]], Awaitable[list[dict[str, Any]]]] | None = None,
         provider_name: str | None = None,
         music_factory: Callable[[Callable[[bytes], Awaitable[None]]], MusicController] | None = None,
+        env_path: Path | None = None,
     ) -> None:
         self._provider_name = provider_name
         self._session_factory = session_factory or (lambda: create_provider_session(self._provider_name))
         self._fallback_handler = fallback_handler or fallback_local_llm
         self._music_factory = music_factory or (lambda send_pcm: MusicController(on_pcm_chunk=send_pcm))
+        self._env_path = env_path or (Path(__file__).resolve().parent / ".env")
         self._seq = 0
+
+        self.active_websocket: ServerConnection | None = None
+        self.active_music: MusicController | None = None
+        self.last_stat: dict[str, Any] | None = None
+        self.recent_events: list[dict[str, Any]] = []
+        self.current_mood: str = "neutral"
+        self.current_eye_color: str = "#00E5FF"
 
     def next_seq(self) -> int:
         self._seq += 1
         return self._seq
+
+    def get_status(self) -> dict[str, Any]:
+        music_out = self.active_music.output_mode if self.active_music else os.getenv("MUSIC_DEFAULT_OUTPUT", "robot")
+        music_vol = self.active_music.volume if self.active_music else 70
+        return {
+            "connected": self.active_websocket is not None,
+            "provider": resolve_provider_name(self._provider_name),
+            "last_stat": self.last_stat,
+            "recent_events": list(self.recent_events),
+            "current_mood": self.current_mood,
+            "current_eye_color": self.current_eye_color,
+            "music_output": music_out,
+            "music_volume": music_vol,
+        }
+
+    def get_masked_config(self) -> dict[str, Any]:
+        return {
+            "ai_provider": resolve_provider_name(self._provider_name),
+            "ai_base_url": os.getenv("AI_BASE_URL", ""),
+            "ai_model": os.getenv("AI_MODEL") or os.getenv("GEMINI_LIVE_MODEL") or os.getenv("OPENAI_REALTIME_MODEL") or os.getenv("ANTHROPIC_MODEL") or "",
+            "music_default_output": os.getenv("MUSIC_DEFAULT_OUTPUT", "robot"),
+            "gemini_key_set": _is_key_set("GEMINI_API_KEY"),
+            "openai_key_set": _is_key_set("OPENAI_API_KEY"),
+            "anthropic_key_set": _is_key_set("ANTHROPIC_API_KEY"),
+            "ai_key_set": _is_key_set("AI_API_KEY"),
+        }
+
+    def update_config(self, updates: dict[str, Any]) -> dict[str, Any]:
+        env_updates: dict[str, str] = {}
+        provider = str(updates.get("ai_provider", "")).strip().lower()
+        if provider:
+            env_updates["AI_PROVIDER"] = provider
+
+        if "ai_base_url" in updates:
+            env_updates["AI_BASE_URL"] = str(updates["ai_base_url"]).strip()
+
+        if "ai_model" in updates and str(updates["ai_model"]).strip():
+            model = str(updates["ai_model"]).strip()
+            env_updates["AI_MODEL"] = model
+            active_prov = provider or resolve_provider_name(self._provider_name)
+            if active_prov == "gemini_live":
+                env_updates["GEMINI_LIVE_MODEL"] = model
+            elif active_prov == "openai_realtime":
+                env_updates["OPENAI_REALTIME_MODEL"] = model
+            elif active_prov == "anthropic":
+                env_updates["ANTHROPIC_MODEL"] = model
+
+        if "music_default_output" in updates and updates["music_default_output"] in ("robot", "pc"):
+            env_updates["MUSIC_DEFAULT_OUTPUT"] = str(updates["music_default_output"])
+
+        api_key = str(updates.get("api_key", "")).strip()
+        if api_key:
+            active_prov = provider or resolve_provider_name(self._provider_name)
+            env_updates["AI_API_KEY"] = api_key
+            if active_prov == "gemini_live":
+                env_updates["GEMINI_API_KEY"] = api_key
+            elif active_prov in ("openai_realtime", "openai_compat"):
+                env_updates["OPENAI_API_KEY"] = api_key
+            elif active_prov == "anthropic":
+                env_updates["ANTHROPIC_API_KEY"] = api_key
+
+        for k, v in env_updates.items():
+            os.environ[k] = v
+
+        if env_updates:
+            _write_env_updates(self._env_path, env_updates)
+
+        return self.get_masked_config()
+
+    async def dispatch_command(self, body: dict[str, Any]) -> dict[str, Any]:
+        op = str(body.get("op", "")).strip().lower()
+        cmd: dict[str, Any]
+
+        if op == "emote":
+            val = str(body.get("val", "neutral")).lower()
+            if val not in ALLOWED_MOODS:
+                raise ValueError(f"Unsupported mood: {val}")
+            cmd = {"t": "cmd", "seq": self.next_seq(), "op": "emote", "val": val}
+            if body.get("ms") is not None:
+                cmd["ms"] = max(EMOTE_MS_MIN, min(EMOTE_MS_MAX, int(body["ms"])))
+            if body.get("color"):
+                hex_c = normalize_hex_color(str(body["color"]))
+                cmd["color"] = hex_c
+                self.current_eye_color = hex_c
+            self.current_mood = val
+        elif op == "color":
+            hex_c = normalize_hex_color(str(body.get("hex", "")))
+            cmd = {"t": "cmd", "seq": self.next_seq(), "op": "color", "hex": hex_c}
+            self.current_eye_color = hex_c
+        elif op == "drive":
+            cmd = {
+                "t": "cmd",
+                "seq": self.next_seq(),
+                "op": "drive",
+                "l": max(SPEED_MIN, min(SPEED_MAX, int(body.get("l", 0)))),
+                "r": max(SPEED_MIN, min(SPEED_MAX, int(body.get("r", 0)))),
+                "ms": max(DRIVE_MS_MIN, min(DRIVE_MS_MAX, int(body.get("ms", 200)))),
+            }
+        elif op == "head":
+            cmd = {
+                "t": "cmd",
+                "seq": self.next_seq(),
+                "op": "head",
+                "deg": max(HEAD_MIN, min(HEAD_MAX, int(body.get("deg", 0)))),
+            }
+        elif op == "lift":
+            cmd = {
+                "t": "cmd",
+                "seq": self.next_seq(),
+                "op": "lift",
+                "deg": max(LIFT_MIN, min(LIFT_MAX, int(body.get("deg", 0)))),
+            }
+        elif op == "stop":
+            cmd = {"t": "cmd", "seq": self.next_seq(), "op": "stop"}
+        else:
+            raise ValueError(f"Unsupported command op: {op}")
+
+        delivered = False
+        if self.active_websocket is not None:
+            try:
+                await self.active_websocket.send(json.dumps(cmd))
+                delivered = True
+            except websockets.ConnectionClosed:
+                self.active_websocket = None
+
+        return {"status": "ok", "delivered": delivered, "cmd": cmd}
+
+    async def dispatch_music(self, args: dict[str, Any]) -> dict[str, Any]:
+        music = self.active_music
+        temp_music = False
+        if music is None:
+            async def _noop(_pcm: bytes) -> None:
+                return
+            music = self._music_factory(_noop)
+            self.active_music = music
+            temp_music = True
+
+        result, cmds = await music.handle_tool_call(args, self.next_seq)
+        if self.active_websocket is not None:
+            for cmd in cmds:
+                try:
+                    await self.active_websocket.send(json.dumps(cmd))
+                except websockets.ConnectionClosed:
+                    self.active_websocket = None
+                    break
+        if temp_music and self.active_websocket is None:
+            await music.stop_robot_stream()
+        return result
+
+    def _record_incoming_json(self, data: dict[str, Any]) -> None:
+        t = data.get("t")
+        if t == "stat":
+            self.last_stat = data
+        elif t == "evt":
+            self.recent_events.append(data)
+            if len(self.recent_events) > 20:
+                self.recent_events = self.recent_events[-20:]
 
     async def handle_client(self, websocket: ServerConnection) -> None:
         logger.info(
@@ -81,12 +287,17 @@ class RelayServer:
             websocket.remote_address,
             resolve_provider_name(self._provider_name),
         )
+        self.active_websocket = websocket
         try:
             async with self._session_factory() as ai_session:
                 await self._bridge_session(websocket, ai_session)
         except Exception as exc:
             logger.warning("AI provider unavailable (%s); entering fallback mode", exc)
             await self._fallback_loop(websocket)
+        finally:
+            if self.active_websocket is websocket:
+                self.active_websocket = None
+            self.active_music = None
 
     async def _bridge_session(
         self,
@@ -97,6 +308,7 @@ class RelayServer:
             await websocket.send(bytes([FRAME_PCM]) + pcm_24k)
 
         music = self._music_factory(send_pcm_frame)
+        self.active_music = music
 
         async def uplink_loop() -> None:
             async for message in websocket:
@@ -114,6 +326,7 @@ class RelayServer:
                         data = json.loads(message)
                     except json.JSONDecodeError:
                         continue
+                    self._record_incoming_json(data)
                     if data.get("t") == "evt":
                         await ai_session.send_event_context(data)
 
@@ -132,6 +345,12 @@ class RelayServer:
                     try:
                         cmds = translate_tool_call(event.name, event.args, self.next_seq)
                         for cmd in cmds:
+                            if cmd.get("op") == "emote":
+                                self.current_mood = cmd["val"]
+                                if "color" in cmd:
+                                    self.current_eye_color = cmd["color"]
+                            elif cmd.get("op") == "color":
+                                self.current_eye_color = cmd["hex"]
                             await websocket.send(json.dumps(cmd))
                         await ai_session.send_tool_response(
                             event.call_id, event.name, {"status": "ok", "dispatched": len(cmds)}
@@ -172,6 +391,7 @@ class RelayServer:
                         data = json.loads(message)
                     except json.JSONDecodeError:
                         continue
+                    self._record_incoming_json(data)
                     if data.get("t") == "evt":
                         data["seq"] = self.next_seq()
                         cmds = await self._fallback_handler(data)
@@ -181,10 +401,12 @@ class RelayServer:
             pass
 
 
-async def run_server(host: str = "0.0.0.0", port: int = 8765) -> None:
+async def run_server(host: str = "0.0.0.0", port: int = 8765, web_port: int = 8080) -> None:
     relay = RelayServer()
-    async with serve(relay.handle_client, host, port):
-        logger.info("WannaBeVector relay listening on ws://%s:%d", host, port)
+    web_srv = await start_web_dashboard(relay, host, web_port)
+    async with web_srv, serve(relay.handle_client, host, port):
+        logger.info("WannaBeVector WebSocket relay on ws://%s:%d", host, port)
+        logger.info("WannaBeVector Web Dashboard on http://%s:%d", host, web_port)
         await asyncio.Future()
 
 
@@ -192,4 +414,5 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     host = os.getenv("RELAY_HOST", "0.0.0.0")
     port = int(os.getenv("RELAY_PORT", "8765"))
-    asyncio.run(run_server(host, port))
+    web_port = int(os.getenv("RELAY_WEB_PORT", "8080"))
+    asyncio.run(run_server(host, port, web_port))

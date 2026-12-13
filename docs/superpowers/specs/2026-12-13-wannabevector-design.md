@@ -4,7 +4,7 @@
 **Approach:** Approach 1 — Full 4-Milestone Build + Verified Toolchains
 
 ## Intent & Why
-Build a complete, public-safe, compile-verified dual ESP32-S3 N16R8 Vector-style desktop robot repository (`ETPN/WannaBeVector`) with a pluggable local Python AI relay (`gemini_live`, `openai_realtime`, `openai_compat`, `anthropic`, or custom `register_provider()` backends) so firmware and relay code are ready to flash and test as soon as the hardware arrives.
+Build a complete, public-safe, compile-verified dual ESP32-S3 / ESP-WROOM-32 Vector-style desktop robot repository (`ETPN/WannaBeVector`) with an on-board Node B captive Wi-Fi scanner & dual-mode setup portal (`WannaBeVector-Setup` / `http://wannabevector.local`) and an optional pluggable Python AI relay + Web Dashboard (`http://<PC-IP>:8080`) so users can configure Wi-Fi, AI APIs, eye colors, and music from any browser with zero code edits.
 
 ## Approaches Considered
 1. **Full 4-Milestone Build + Verified Toolchains (Selected):** Scaffold `AGENTS.md`, `protocol/schema.json`, both Node A & Node B PlatformIO projects, and the Python relay + `pytest` suite, verifying `pio run` and `pytest` upfront with isolated hardware defaults (`240x240` ST7789, `MPU6050`).

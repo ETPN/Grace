@@ -2,7 +2,7 @@
 
 #include <Arduino.h>
 
-void ws_client_init();
+void ws_client_init(const char* host, uint16_t port, const char* path);
 void ws_client_loop();
 bool ws_client_is_connected();
 bool ws_send_pcm_frame(const int16_t* samples, size_t sample_count);
