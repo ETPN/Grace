@@ -22,6 +22,7 @@ if str(RELAY_DIR) not in sys.path:
 
 from music import MusicController, build_service_url, build_ytdlp_command, scale_pcm16_le  # noqa: E402
 from music_auth import MusicAuthManager  # noqa: E402
+from wake_word import WakeWordGate  # noqa: E402
 from providers import (  # noqa: E402
     PROVIDER_REGISTRY,
     AudioChunkEvent,
@@ -771,3 +772,64 @@ def test_extended_moods_match_schema() -> None:
         cmds = translate_tool_call("set_expression", {"mood": mood}, lambda: next(seq))
         assert cmds[0]["op"] == "emote"
         assert cmds[0]["val"] == mood
+
+
+def test_wake_word_gate_window() -> None:
+    now = [100.0]
+    gate = WakeWordGate(
+        enabled=True,
+        phrase="Hey Grace",
+        window_s=5.0,
+        detector=lambda pcm: pcm.startswith(b"WAKE"),
+        clock=lambda: now[0],
+    )
+    assert gate.process_pcm(b"\x00\x00" * 10) == (False, False)
+    assert gate.process_pcm(b"WAKE" + b"\x00" * 10) == (True, True)
+    now[0] += 2.0
+    assert gate.process_pcm(b"\x01\x00" * 10) == (True, False)
+    now[0] += 4.0
+    assert gate.process_pcm(b"\x01\x00" * 10) == (False, False)
+
+
+@pytest.mark.asyncio
+async def test_relay_wake_word_gates_pcm_and_notifies_grace() -> None:
+    received_audio: list[bytes] = []
+
+    class AudioCaptureSession:
+        async def send_audio(self, pcm_bytes: bytes) -> None:
+            received_audio.append(pcm_bytes)
+
+        async def send_jpeg(self, jpeg_bytes: bytes) -> None:
+            return None
+
+        async def send_event(self, event: dict[str, Any]) -> None:
+            return None
+
+        async def send_tool_response(self, call_id: str, name: str, result: dict[str, Any]) -> None:
+            return None
+
+        async def receive_events(self):
+            await asyncio.sleep(0.5)
+            if False:
+                yield None
+
+    @asynccontextmanager
+    async def cap_factory():
+        yield AudioCaptureSession()
+
+    gate = WakeWordGate(enabled=True, phrase="Hey Grace", detector=lambda pcm: pcm == b"HEY_GRACE")
+    relay = RelayServer(session_factory=cap_factory, wake_word=gate)
+
+    async with serve(relay.handle_client, "127.0.0.1", 0) as ws_server:
+        port = ws_server.sockets[0].getsockname()[1]
+        async with websockets.connect(f"ws://127.0.0.1:{port}", proxy=None) as client:
+            await client.send(bytes([FRAME_PCM]) + b"background_noise")
+            await client.send(bytes([FRAME_PCM]) + b"HEY_GRACE")
+            await client.send(bytes([FRAME_PCM]) + b"whats_the_weather")
+
+            cmd1 = json.loads(await asyncio.wait_for(client.recv(), timeout=2.0))
+            cmd2 = json.loads(await asyncio.wait_for(client.recv(), timeout=2.0))
+            assert cmd1["op"] == "emote" and cmd1["val"] == "listening"
+            assert cmd2["op"] == "say" and cmd2["text"] == "Listening..."
+
+    assert received_audio == [b"HEY_GRACE", b"whats_the_weather"]

@@ -378,6 +378,19 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <div class="msg" id="mus-msg"></div>
       </section>
 
+      <section class="card">
+        <div class="between">
+          <h2>Wake Word ("Hey Grace")</h2>
+          <span class="badge" id="ww-badge">Always Listening</span>
+        </div>
+        <div class="row">
+          <button id="ww-toggle" onclick="toggleWakeWord()">Enable "Hey Grace" Gate</button>
+          <input id="ww-phrase" type="text" value="Hey Grace" placeholder="Wake phrase" style="flex:1;min-width:130px" onchange="saveWakePhrase()" />
+          <button class="primary" onclick="wakeGraceNow()">Wake Grace</button>
+        </div>
+        <div class="msg" id="ww-msg"></div>
+      </section>
+
       <details>
         <summary>Advanced &amp; Diagnostics</summary>
         <div style="display:grid;gap:10px;margin-top:10px">
@@ -578,7 +591,45 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       pickWizOutput(c.music_default_output || "robot");
       document.getElementById("mus-src").value = c.music_service || "auto";
       renderMusicAuth(c.music_auth || {});
+      renderWakeWord(c.wake_word || {});
       return c;
+    }
+
+    let wwEnabled = false;
+    function renderWakeWord(w) {
+      if (!w) return;
+      wwEnabled = !!w.enabled;
+      const b = document.getElementById("ww-badge");
+      b.textContent = wwEnabled ? (w.awake ? "Awake & Listening" : ("Waiting for \"" + (w.phrase || "Hey Grace") + "\"")) : "Always Listening";
+      const t = document.getElementById("ww-toggle");
+      t.textContent = wwEnabled ? "Gate: ON" : "Gate: OFF";
+      t.className = wwEnabled ? "active" : "";
+      if (w.phrase && document.activeElement !== document.getElementById("ww-phrase")) {
+        document.getElementById("ww-phrase").value = w.phrase;
+      }
+    }
+
+    async function toggleWakeWord() {
+      const res = await api("/api/config", {
+        wake_word_enabled: !wwEnabled,
+        wake_word_phrase: document.getElementById("ww-phrase").value.trim() || "Hey Grace",
+      });
+      renderWakeWord(res.wake_word || {});
+      document.getElementById("ww-msg").textContent = wwEnabled ? "Wake-word gate enabled." : "Always listening (no wake word required).";
+    }
+
+    async function saveWakePhrase() {
+      const res = await api("/api/config", {
+        wake_word_phrase: document.getElementById("ww-phrase").value.trim() || "Hey Grace",
+      });
+      renderWakeWord(res.wake_word || {});
+      document.getElementById("ww-msg").textContent = "Saved wake phrase.";
+    }
+
+    async function wakeGraceNow() {
+      const res = await api("/api/wake", {});
+      renderWakeWord(res.wake_word || {});
+      document.getElementById("ww-msg").textContent = "Grace is awake and listening!";
     }
 
     let ytPollTimer = null;
@@ -711,6 +762,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         });
         document.getElementById("out-robot").className = s.music_output === "robot" ? "active" : "";
         document.getElementById("out-pc").className = s.music_output === "pc" ? "active" : "";
+        if (s.wake_word) renderWakeWord(s.wake_word);
         const svc = s.music_service || "auto";
         const br = s.music_cookies_browser;
         const ma = s.music_auth || {};
@@ -819,6 +871,7 @@ async def _handle_http_client(
         elif method == "POST" and path in (
             "/api/config",
             "/api/command",
+            "/api/wake",
             "/api/music",
             "/api/music/auth/ytmusic/start",
             "/api/music/auth/ytmusic/poll",
@@ -840,6 +893,8 @@ async def _handle_http_client(
                     writer.write(_json_response(200, "OK", await relay.dispatch_command(payload)))
                 except ValueError as err:
                     writer.write(_json_response(400, "Bad Request", {"error": str(err)}))
+            elif path == "/api/wake":
+                writer.write(_json_response(200, "OK", await relay.trigger_wake()))
             elif path == "/api/music":
                 writer.write(_json_response(200, "OK", await relay.dispatch_music(payload)))
             elif path == "/api/music/auth/ytmusic/start":

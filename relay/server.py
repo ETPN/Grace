@@ -16,6 +16,7 @@ from websockets.asyncio.server import ServerConnection, serve
 
 from music import ALLOWED_COOKIE_BROWSERS, ALLOWED_MUSIC_SERVICES, MusicController
 from music_auth import MusicAuthManager
+from wake_word import WakeWordGate
 from providers import (
     AIProvider,
     AudioChunkEvent,
@@ -107,6 +108,7 @@ class RelayServer:
         music_factory: Callable[[Callable[[bytes], Awaitable[None]]], MusicController] | None = None,
         env_path: Path | None = None,
         music_auth: MusicAuthManager | None = None,
+        wake_word: WakeWordGate | None = None,
     ) -> None:
         self._provider_name = provider_name
         self._session_factory = session_factory or (lambda: create_provider_session(self._provider_name))
@@ -114,6 +116,7 @@ class RelayServer:
         self._music_factory = music_factory or (lambda send_pcm: MusicController(on_pcm_chunk=send_pcm))
         self._env_path = env_path or (Path(__file__).resolve().parent / ".env")
         self.music_auth = music_auth or MusicAuthManager(data_dir=self._env_path.parent)
+        self.wake_word = wake_word or WakeWordGate.from_env()
         self._seq = 0
 
         self.active_websocket: ServerConnection | None = None
@@ -144,6 +147,7 @@ class RelayServer:
             "music_service": music_svc,
             "music_cookies_browser": music_browser,
             "music_auth": self.music_auth.get_status(),
+            "wake_word": self.wake_word.get_status(),
         }
 
     def get_masked_config(self) -> dict[str, Any]:
@@ -164,6 +168,9 @@ class RelayServer:
             "anthropic_key_set": _is_key_set("ANTHROPIC_API_KEY"),
             "ai_key_set": _is_key_set("AI_API_KEY"),
             "music_auth": self.music_auth.get_status(),
+            "wake_word_enabled": self.wake_word.enabled,
+            "wake_word_phrase": self.wake_word.phrase,
+            "wake_word": self.wake_word.get_status(),
         }
 
     def persist_music_oauth_client(self, service: str, client_id: str, client_secret: str) -> None:
@@ -236,6 +243,16 @@ class RelayServer:
                 env_updates["SETUP_COMPLETE"] = "true"
             elif updates["setup_complete"] is False or str(updates["setup_complete"]).strip().lower() == "false":
                 env_updates["SETUP_COMPLETE"] = "false"
+
+        if "wake_word_enabled" in updates:
+            ww_on = updates["wake_word_enabled"] is True or str(updates["wake_word_enabled"]).strip().lower() in ("1", "true", "yes", "on")
+            self.wake_word.enabled = ww_on
+            env_updates["WAKE_WORD_ENABLED"] = "true" if ww_on else "false"
+
+        if "wake_word_phrase" in updates and str(updates["wake_word_phrase"]).strip():
+            phrase = str(updates["wake_word_phrase"]).strip()[:48]
+            self.wake_word.phrase = phrase
+            env_updates["WAKE_WORD_PHRASE"] = phrase
 
         api_key = str(updates.get("api_key", "")).strip()
         if api_key:
@@ -321,6 +338,24 @@ class RelayServer:
 
         return {"status": "ok", "delivered": delivered, "cmd": cmd}
 
+    async def trigger_wake(self) -> dict[str, Any]:
+        self.wake_word.wake_now()
+        self._record_incoming_json({"t": "evt", "ev": "WAKE_WORD", "phrase": self.wake_word.phrase})
+        self.current_mood = "listening"
+        delivered = False
+        if self.active_websocket is not None:
+            try:
+                await self.active_websocket.send(
+                    json.dumps({"t": "cmd", "seq": self.next_seq(), "op": "emote", "val": "listening", "ms": 3000})
+                )
+                await self.active_websocket.send(
+                    json.dumps({"t": "cmd", "seq": self.next_seq(), "op": "say", "text": "Listening...", "ms": 2500})
+                )
+                delivered = True
+            except websockets.ConnectionClosed:
+                self.active_websocket = None
+        return {"ok": True, "delivered": delivered, "wake_word": self.wake_word.get_status()}
+
     async def dispatch_music(self, args: dict[str, Any]) -> dict[str, Any]:
         music = self.active_music
         temp_music = False
@@ -389,7 +424,18 @@ class RelayServer:
                     frame_type = message[0]
                     payload = message[1:]
                     if frame_type == FRAME_PCM:
-                        await ai_session.send_audio(payload)
+                        should_forward, just_woke = self.wake_word.process_pcm(payload)
+                        if just_woke:
+                            self._record_incoming_json({"t": "evt", "ev": "WAKE_WORD", "phrase": self.wake_word.phrase})
+                            self.current_mood = "listening"
+                            await websocket.send(
+                                json.dumps({"t": "cmd", "seq": self.next_seq(), "op": "emote", "val": "listening", "ms": 3000})
+                            )
+                            await websocket.send(
+                                json.dumps({"t": "cmd", "seq": self.next_seq(), "op": "say", "text": "Listening...", "ms": 2500})
+                            )
+                        if should_forward:
+                            await ai_session.send_audio(payload)
                     elif frame_type == FRAME_JPEG:
                         await ai_session.send_jpeg(payload)
                 elif isinstance(message, str):
