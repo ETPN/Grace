@@ -10,41 +10,47 @@ namespace {
 
 uint32_t last_direct_hb_ms = 0;
 
-void dispatch_tool_call(const char* name, JsonObject args) {
-    if (!name) return;
-    JsonDocument cmd;
-    cmd["t"] = "cmd";
-    cmd["seq"] = g_uart1_seq++;
+constexpr const char* DIRECT_SYSTEM_PROMPT =
+    "You are Grace, a clever, friendly desktop robot named in honor of Rear Admiral Grace Hopper. "
+    "Reply in 1-2 short, friendly sentences. Start your reply with a mood tag like "
+    "[mood:happy], [mood:curious], [mood:excited], [mood:love], [mood:confused], [mood:sad], "
+    "[mood:frustrated], [mood:sleepy], [mood:hungry], [mood:startled], [mood:angry], or [mood:neutral], "
+    "followed by your answer.";
 
-    if (strcmp(name, "set_expression") == 0) {
-        cmd["op"] = "emote";
-        cmd["val"] = args["mood"] | "neutral";
-        if (!args["duration_ms"].isNull()) {
-            int ms = constrain(args["duration_ms"].as<int>(), 500, 5000);
-            cmd["ms"] = ms;
+String extract_error_msg(int code, const String& resp) {
+    JsonDocument doc;
+    if (!deserializeJson(doc, resp)) {
+        const char* msg = doc["error"]["message"] | "";
+        if (msg[0] == '\0' && doc.is<JsonArray>() && doc.size() > 0) {
+            msg = doc[0]["error"]["message"] | "";
         }
-        if (!args["color"].isNull()) {
-            cmd["color"] = args["color"].as<const char*>();
+        if (msg[0] != '\0') {
+            return "AI error (HTTP " + String(code) + "): " + String(msg);
         }
-    } else if (strcmp(name, "move_treads") == 0) {
-        cmd["op"] = "drive";
-        cmd["l"] = constrain(args["left"] | 0, -255, 255);
-        cmd["r"] = constrain(args["right"] | 0, -255, 255);
-        cmd["ms"] = constrain(args["duration_ms"] | 200, 100, 2000);
-    } else if (strcmp(name, "move_head_and_lift") == 0) {
-        if (!args["head_deg"].isNull()) {
-            cmd["op"] = "head";
-            cmd["deg"] = constrain(args["head_deg"].as<int>(), -20, 45);
-        } else {
-            return;
-        }
-    } else {
-        return;
     }
+    return "AI error (HTTP " + String(code) + ")";
+}
 
-    char buf[256];
-    size_t n = serializeJson(cmd, buf, sizeof(buf));
-    uart_send_json_line(buf, n);
+String apply_inline_mood_and_clean(String text) {
+    text.trim();
+    if (text.length() >= 7) {
+        String head = text.substring(0, 6);
+        head.toLowerCase();
+        if (head == "[mood:") {
+            int close_idx = text.indexOf(']', 6);
+            if (close_idx > 6 && close_idx <= 24) {
+                String mood = text.substring(6, close_idx);
+                mood.trim();
+                mood.toLowerCase();
+                if (!mood.isEmpty()) {
+                    uart_send_emote(mood.c_str(), 4000);
+                }
+                text = text.substring(close_idx + 1);
+                text.trim();
+            }
+        }
+    }
+    return text;
 }
 
 String post_anthropic(const DeviceConfig& cfg, const char* prompt) {
@@ -54,21 +60,13 @@ String post_anthropic(const DeviceConfig& cfg, const char* prompt) {
 
     JsonDocument req;
     req["model"] = cfg.ai_model;
-    req["max_tokens"] = 256;
-    req["system"] = "You are Grace, a clever, friendly desktop robot named in honor of Rear Admiral Grace Hopper. Use set_expression to react.";
+    req["max_tokens"] = 300;
+    req["system"] = DIRECT_SYSTEM_PROMPT;
 
     JsonArray msgs = req["messages"].to<JsonArray>();
     JsonObject usr = msgs.add<JsonObject>();
     usr["role"] = "user";
     usr["content"] = prompt;
-
-    JsonArray tools = req["tools"].to<JsonArray>();
-    JsonObject t1 = tools.add<JsonObject>();
-    t1["name"] = "set_expression";
-    t1["description"] = "Set robot eye mood and optional hex color.";
-    t1["input_schema"]["type"] = "object";
-    t1["input_schema"]["properties"]["mood"]["type"] = "string";
-    t1["input_schema"]["properties"]["color"]["type"] = "string";
 
     String body;
     serializeJson(req, body);
@@ -76,6 +74,7 @@ String post_anthropic(const DeviceConfig& cfg, const char* prompt) {
     WiFiClientSecure client;
     client.setInsecure();
     HTTPClient http;
+    http.setTimeout(20000);
     if (!http.begin(client, url)) {
         return "HTTP connect failed";
     }
@@ -90,20 +89,28 @@ String post_anthropic(const DeviceConfig& cfg, const char* prompt) {
     String resp = http.getString();
     http.end();
 
+    if (code >= 400) {
+        return extract_error_msg(code, resp);
+    }
+
     JsonDocument res;
     if (deserializeJson(res, resp)) {
         return "Invalid Anthropic response";
     }
-    String reply = "OK";
+    String reply;
     for (JsonObject blk : res["content"].as<JsonArray>()) {
-        const char* btype = blk["type"] | "";
-        if (strcmp(btype, "tool_use") == 0) {
-            dispatch_tool_call(blk["name"] | "", blk["input"].as<JsonObject>());
-        } else if (strcmp(btype, "text") == 0) {
-            reply = blk["text"] | "OK";
+        if (strcmp(blk["type"] | "", "text") == 0) {
+            const char* part = blk["text"] | "";
+            if (part[0] != '\0') {
+                if (!reply.isEmpty()) reply += " ";
+                reply += part;
+            }
         }
     }
-    return reply;
+    if (reply.isEmpty()) {
+        return "No text reply from AI (HTTP " + String(code) + ")";
+    }
+    return apply_inline_mood_and_clean(reply);
 }
 
 String post_openai_compat(const DeviceConfig& cfg, const char* prompt) {
@@ -116,18 +123,10 @@ String post_openai_compat(const DeviceConfig& cfg, const char* prompt) {
     JsonArray msgs = req["messages"].to<JsonArray>();
     JsonObject sys = msgs.add<JsonObject>();
     sys["role"] = "system";
-    sys["content"] = "You are Grace, a clever, friendly desktop robot named in honor of Rear Admiral Grace Hopper. Use set_expression and move_treads to react.";
+    sys["content"] = DIRECT_SYSTEM_PROMPT;
     JsonObject usr = msgs.add<JsonObject>();
     usr["role"] = "user";
     usr["content"] = prompt;
-
-    JsonArray tools = req["tools"].to<JsonArray>();
-    JsonObject t1 = tools.add<JsonObject>();
-    t1["type"] = "function";
-    t1["function"]["name"] = "set_expression";
-    t1["function"]["parameters"]["type"] = "object";
-    t1["function"]["parameters"]["properties"]["mood"]["type"] = "string";
-    t1["function"]["parameters"]["properties"]["color"]["type"] = "string";
 
     String body;
     serializeJson(req, body);
@@ -135,6 +134,7 @@ String post_openai_compat(const DeviceConfig& cfg, const char* prompt) {
     WiFiClientSecure client;
     client.setInsecure();
     HTTPClient http;
+    http.setTimeout(20000);
     if (!http.begin(client, url)) {
         return "HTTP connect failed";
     }
@@ -148,19 +148,31 @@ String post_openai_compat(const DeviceConfig& cfg, const char* prompt) {
     String resp = http.getString();
     http.end();
 
+    if (code >= 400) {
+        return extract_error_msg(code, resp);
+    }
+
     JsonDocument res;
     if (deserializeJson(res, resp)) {
         return "Invalid AI response";
     }
     JsonObject msg = res["choices"][0]["message"];
-    for (JsonObject tc : msg["tool_calls"].as<JsonArray>()) {
-        const char* fn = tc["function"]["name"];
-        JsonDocument args_doc;
-        deserializeJson(args_doc, tc["function"]["arguments"] | "{}");
-        dispatch_tool_call(fn, args_doc.as<JsonObject>());
+    String reply;
+    if (msg["content"].is<const char*>()) {
+        reply = msg["content"].as<const char*>();
+    } else if (msg["content"].is<JsonArray>()) {
+        for (JsonObject part : msg["content"].as<JsonArray>()) {
+            const char* t = part["text"] | "";
+            if (t[0] != '\0') {
+                if (!reply.isEmpty()) reply += " ";
+                reply += t;
+            }
+        }
     }
-    const char* txt = msg["content"] | "OK";
-    return String(txt);
+    if (reply.isEmpty()) {
+        return "No text reply from AI (HTTP " + String(code) + ")";
+    }
+    return apply_inline_mood_and_clean(reply);
 }
 
 } // namespace

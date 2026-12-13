@@ -85,89 +85,114 @@ volatile bool caption_dirty = false;
 volatile uint32_t caption_expire_ms = 0;
 float caption_lift = 0.0f;
 uint32_t applied_color_hex = DEFAULT_EYE_HEX;
+volatile uint32_t mood_trigger_seq = 0;
+uint32_t last_chirp_seq = 0;
 LocalMood last_chirp_mood = LocalMood::NEUTRAL;
 
 #ifdef BUZZER_PIN
 constexpr uint8_t BUZZER_LEDC_CH = 2;
-struct ChirpStep {
-    uint16_t freq;
+constexpr uint8_t MAX_CHIRP_SEGS = 8;
+struct ChirpSeg {
+    uint16_t f0;
+    uint16_t f1;
     uint16_t ms;
 };
-ChirpStep chirp_queue[4] = {};
+ChirpSeg chirp_queue[MAX_CHIRP_SEGS] = {};
 uint8_t chirp_count = 0;
 uint8_t chirp_idx = 0;
-uint32_t chirp_step_end_ms = 0;
+uint32_t chirp_seg_start_ms = 0;
+uint32_t chirp_seg_end_ms = 0;
+uint32_t last_buzzer_freq = 0;
 
-void start_chirp(const ChirpStep* steps, uint8_t count) {
-    if (!steps || count == 0) return;
-    if (count > 4) count = 4;
-    for (uint8_t i = 0; i < count; ++i) chirp_queue[i] = steps[i];
+void apply_buzzer_freq(uint32_t freq) {
+    if (freq != last_buzzer_freq) {
+        last_buzzer_freq = freq;
+        ledcWriteTone(BUZZER_LEDC_CH, freq);
+    }
+}
+
+void start_chirp(const ChirpSeg* segs, uint8_t count) {
+    if (!segs || count == 0) return;
+    if (count > MAX_CHIRP_SEGS) count = MAX_CHIRP_SEGS;
+    for (uint8_t i = 0; i < count; ++i) chirp_queue[i] = segs[i];
     chirp_count = count;
     chirp_idx = 0;
-    chirp_step_end_ms = millis() + chirp_queue[0].ms;
-    ledcWriteTone(BUZZER_LEDC_CH, chirp_queue[0].freq);
+    uint32_t now = millis();
+    chirp_seg_start_ms = now;
+    chirp_seg_end_ms = now + chirp_queue[0].ms;
+    apply_buzzer_freq(chirp_queue[0].f0);
 }
 
 void trigger_mood_chirp(LocalMood mood) {
     switch (mood) {
+        case LocalMood::NEUTRAL: {
+            static const ChirpSeg s[] = {{660, 740, 65}, {0, 0, 25}, {784, 784, 80}};
+            start_chirp(s, 3);
+            break;
+        }
         case LocalMood::HAPPY: {
-            static const ChirpStep s[] = {{980, 70}, {1320, 70}, {1760, 110}};
-            start_chirp(s, 3);
-            break;
-        }
-        case LocalMood::CURIOUS: {
-            static const ChirpStep s[] = {{680, 75}, {1080, 110}};
-            start_chirp(s, 2);
-            break;
-        }
-        case LocalMood::STARTLED: {
-            static const ChirpStep s[] = {{1650, 55}, {2100, 95}};
-            start_chirp(s, 2);
-            break;
-        }
-        case LocalMood::ANGRY: {
-            static const ChirpStep s[] = {{260, 90}, {190, 120}};
-            start_chirp(s, 2);
-            break;
-        }
-        case LocalMood::SLEEPY: {
-            static const ChirpStep s[] = {{520, 90}, {360, 130}};
-            start_chirp(s, 2);
-            break;
-        }
-        case LocalMood::SPEAKING: {
-            static const ChirpStep s[] = {{880, 55}, {1180, 80}};
-            start_chirp(s, 2);
-            break;
-        }
-        case LocalMood::SAD: {
-            static const ChirpStep s[] = {{480, 110}, {330, 160}};
-            start_chirp(s, 2);
-            break;
-        }
-        case LocalMood::FRUSTRATED: {
-            static const ChirpStep s[] = {{420, 50}, {310, 50}, {420, 50}, {240, 130}};
-            start_chirp(s, 4);
-            break;
-        }
-        case LocalMood::HUNGRY: {
-            static const ChirpStep s[] = {{310, 90}, {240, 90}, {380, 120}};
-            start_chirp(s, 3);
-            break;
-        }
-        case LocalMood::LOVE: {
-            static const ChirpStep s[] = {{1046, 90}, {1318, 70}, {1175, 70}, {1568, 150}};
+            static const ChirpSeg s[] = {{880, 988, 65}, {0, 0, 20}, {1175, 1319, 75}, {1568, 1760, 120}};
             start_chirp(s, 4);
             break;
         }
         case LocalMood::EXCITED: {
-            static const ChirpStep s[] = {{1046, 60}, {1318, 60}, {1975, 110}};
+            static const ChirpSeg s[] = {{1047, 1319, 45}, {1319, 1568, 45}, {0, 0, 20}, {1568, 2093, 55}, {0, 0, 20}, {1760, 2637, 110}};
+            start_chirp(s, 6);
+            break;
+        }
+        case LocalMood::LOVE: {
+            static const ChirpSeg s[] = {{784, 1047, 110}, {0, 0, 35}, {1047, 1319, 95}, {1319, 1175, 70}, {1175, 1568, 170}};
+            start_chirp(s, 5);
+            break;
+        }
+        case LocalMood::CURIOUS: {
+            static const ChirpSeg s[] = {{520, 620, 75}, {0, 0, 30}, {650, 1280, 145}};
             start_chirp(s, 3);
             break;
         }
         case LocalMood::CONFUSED: {
-            static const ChirpStep s[] = {{620, 75}, {500, 65}, {940, 110}};
+            static const ChirpSeg s[] = {{740, 560, 85}, {560, 880, 95}, {0, 0, 35}, {620, 510, 70}, {510, 960, 110}};
+            start_chirp(s, 5);
+            break;
+        }
+        case LocalMood::LISTENING: {
+            static const ChirpSeg s[] = {{784, 784, 55}, {0, 0, 25}, {1175, 1319, 105}};
             start_chirp(s, 3);
+            break;
+        }
+        case LocalMood::SPEAKING: {
+            static const ChirpSeg s[] = {{900, 1250, 45}, {1100, 820, 45}, {0, 0, 20}, {960, 1380, 55}, {1200, 1050, 60}};
+            start_chirp(s, 5);
+            break;
+        }
+        case LocalMood::SLEEPY: {
+            static const ChirpSeg s[] = {{620, 540, 140}, {540, 390, 180}, {390, 270, 240}};
+            start_chirp(s, 3);
+            break;
+        }
+        case LocalMood::SAD: {
+            static const ChirpSeg s[] = {{587, 523, 130}, {0, 0, 40}, {494, 440, 150}, {440, 330, 220}};
+            start_chirp(s, 4);
+            break;
+        }
+        case LocalMood::FRUSTRATED: {
+            static const ChirpSeg s[] = {{460, 340, 55}, {0, 0, 25}, {440, 300, 55}, {0, 0, 25}, {410, 250, 60}, {250, 210, 120}};
+            start_chirp(s, 6);
+            break;
+        }
+        case LocalMood::HUNGRY: {
+            static const ChirpSeg s[] = {{220, 175, 95}, {175, 240, 85}, {240, 165, 110}, {0, 0, 45}, {440, 660, 120}};
+            start_chirp(s, 5);
+            break;
+        }
+        case LocalMood::STARTLED: {
+            static const ChirpSeg s[] = {{950, 2450, 65}, {0, 0, 25}, {1800, 2700, 90}};
+            start_chirp(s, 3);
+            break;
+        }
+        case LocalMood::ANGRY: {
+            static const ChirpSeg s[] = {{210, 150, 75}, {250, 140, 75}, {220, 130, 80}, {160, 115, 140}};
+            start_chirp(s, 4);
             break;
         }
         default:
@@ -177,14 +202,26 @@ void trigger_mood_chirp(LocalMood mood) {
 
 void tick_chirp(uint32_t now_ms) {
     if (chirp_idx >= chirp_count) return;
-    if (static_cast<int32_t>(now_ms - chirp_step_end_ms) >= 0) {
+    while (chirp_idx < chirp_count && static_cast<int32_t>(now_ms - chirp_seg_end_ms) >= 0) {
         chirp_idx++;
         if (chirp_idx < chirp_count) {
-            chirp_step_end_ms = now_ms + chirp_queue[chirp_idx].ms;
-            ledcWriteTone(BUZZER_LEDC_CH, chirp_queue[chirp_idx].freq);
-        } else {
-            ledcWriteTone(BUZZER_LEDC_CH, 0);
+            chirp_seg_start_ms = now_ms;
+            chirp_seg_end_ms = now_ms + chirp_queue[chirp_idx].ms;
         }
+    }
+    if (chirp_idx >= chirp_count) {
+        apply_buzzer_freq(0);
+        return;
+    }
+    const ChirpSeg& s = chirp_queue[chirp_idx];
+    if (s.f0 == 0 && s.f1 == 0) {
+        apply_buzzer_freq(0);
+    } else if (s.f0 == s.f1 || s.ms == 0) {
+        apply_buzzer_freq(s.f0);
+    } else {
+        float t = constrain(static_cast<float>(now_ms - chirp_seg_start_ms) / static_cast<float>(s.ms), 0.0f, 1.0f);
+        uint32_t f = static_cast<uint32_t>(s.f0 + (static_cast<int32_t>(s.f1) - static_cast<int32_t>(s.f0)) * t);
+        apply_buzzer_freq(f);
     }
 }
 #endif
@@ -611,6 +648,7 @@ void local_eyes_set_mood(const char* mood_str, uint32_t duration_ms) {
     target_mood = m;
     mood_expire_ms = (duration_ms > 0) ? (now + duration_ms) : 0;
     last_interaction_ms = now;
+    mood_trigger_seq++;
     portEXIT_CRITICAL(&mood_mux);
 }
 
@@ -688,6 +726,7 @@ void local_eyes_update() {
 
     portENTER_CRITICAL(&mood_mux);
     LocalMood mood = target_mood;
+    uint32_t trig_seq = mood_trigger_seq;
     uint32_t desired_color = target_color_hex;
     uint32_t interacted_at = last_interaction_ms;
     bool has_expire = (mood_expire_ms > 0);
@@ -765,6 +804,7 @@ void local_eyes_update() {
                     }
                     portENTER_CRITICAL(&mood_mux);
                     mood = target_mood;
+                    trig_seq = mood_trigger_seq;
                     interacted_at = now;
                     has_expire = (mood_expire_ms > 0);
                     portEXIT_CRITICAL(&mood_mux);
@@ -777,9 +817,15 @@ void local_eyes_update() {
 #endif
 
 #ifdef BUZZER_PIN
-    if (mood != last_chirp_mood) {
+    if (trig_seq != last_chirp_seq) {
+        last_chirp_seq = trig_seq;
         last_chirp_mood = mood;
         trigger_mood_chirp(mood);
+    } else if (mood != last_chirp_mood) {
+        last_chirp_mood = mood;
+        if (mood != LocalMood::NEUTRAL) {
+            trigger_mood_chirp(mood);
+        }
     }
     tick_chirp(now);
 #endif
