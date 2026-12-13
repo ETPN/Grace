@@ -16,7 +16,7 @@ Dual ESP32-S3 N16R8 Vector-style desktop robot with LVGL procedural eyes, hardwa
 | **Cliff / Obstacle Sensors** | EC Buying `LM393` IR Obstacle Avoidance Modules (20-pack, 3.3V digital) | https://www.amazon.com/dp/B0CWKWWKYL |
 | **IMU (6-Axis)** | AELYSRC `MPU-6050` GY-521 (3-pack, I2C `0x68`) | — |
 | **Drivetrain** *(Phase 2)* | WWZMDiB `TB6612FNG` Dual Driver (4-pack) + Gebildet Yellow TT Motors & 65mm Wheels (4-pack) | [TB6612FNG](https://www.amazon.com/dp/B0F43L7LLD) · [TT Motors](https://www.amazon.com/dp/B08D39MFN1) |
-| **Power System** | MakerFocus 3.7V 3000mAh LiPo (4-pack) + Teyleten USB-C 5V 2A Charge/Boost (10-pack, keep at `4.2V`) + ProCircFix `4.5-24V -> 3.3V` 1.8A Buck (5-pack) | [LiPo 4-pack](https://www.amazon.com/dp/B08T6GT7DV) |
+| **Power System** | MakerFocus 3.7V 3000mAh LiPo (4-pack) + Teyleten USB-C 5V 2A Charge/Boost (10-pack, keep at `4.2V`) + ProCircFix `4.5-24V -> 3.3V` 1.8A Buck (5-pack) | [LiPo 4-pack](https://www.amazon.com/dp/B08T6GT7DV) · [3.3V Buck](https://www.amazon.com/dp/B0FP2TLXYW) |
 
 ## Architecture
 

@@ -17,7 +17,7 @@ Build a complete, public-safe, compile-verified dual ESP32-S3 N16R8 Vector-style
 - **Eyes Display (single round screen for both eyes):** Teyleten Robot 1.28" 240x240 Round IPS TFT (`GC9A01`, 3-pack) — https://www.amazon.com/dp/B0B7TFRNN1
 - **Sensors & Feedback Kit:** Lonely Binary 46-Sensor TinkerBlock Kit (`TK57`, `TK43`, `TK37`, `TK30`) — https://www.amazon.com/dp/B0GF212QHL (`https://lonelybinary.com/en-us/products/esp32-s3-stem-learning-kit-46-sensor-modules`)
 - **Audio, Emotion & Sensors:** EC Buying `INMP441` I2S Mic, NULLLAB `NS4168` I2S Amp + 3W Speaker (https://www.amazon.com/dp/B0GV7S7V77), DIYmall `8x WS2812B` RGB LED Stick (`GPIO 19`/`38`), EC Buying `LM393` IR Cliff Modules (https://www.amazon.com/dp/B0CWKWWKYL, `CLIFF_DIGITAL_ACTIVE_HIGH=1`), AELYSRC `MPU-6050` GY-521 IMU.
-- **Drivetrain & Power:** WWZMDiB `TB6612FNG` (https://www.amazon.com/dp/B0F43L7LLD) + Gebildet TT Geared Motors & 65mm Wheels (https://www.amazon.com/dp/B08D39MFN1) (Phase 2), MakerFocus 3.7V 3000mAh LiPo (https://www.amazon.com/dp/B08T6GT7DV) + Teyleten USB-C `5V 2A` Charge/Boost (`4.2V` default) + ProCircFix `3.3V 1.8A` Buck.
+- **Drivetrain & Power:** WWZMDiB `TB6612FNG` (https://www.amazon.com/dp/B0F43L7LLD) + Gebildet TT Geared Motors & 65mm Wheels (https://www.amazon.com/dp/B08D39MFN1) (Phase 2), MakerFocus 3.7V 3000mAh LiPo (https://www.amazon.com/dp/B08T6GT7DV) + Teyleten USB-C `5V 2A` Charge/Boost (`4.2V` default) + ProCircFix `3.3V 1.8A` Buck (https://www.amazon.com/dp/B0FP2TLXYW).
 
 ## Hardware Defaults & Flexibility
 All hardware-specific parameters are isolated so they can be changed at any time:
