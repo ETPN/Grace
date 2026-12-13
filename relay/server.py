@@ -648,6 +648,9 @@ class RelayServer:
             self.last_stat = data
         elif t == "perf":
             self.last_perf = data
+            perf_vbat = float(data.get("vbat", 0.0) or 0.0)
+            if perf_vbat > 0.5 and (not self.last_stat or float(self.last_stat.get("vbat", 0.0) or 0.0) <= 0.5):
+                self.last_stat = {**(self.last_stat or {}), "t": "stat", "vbat": perf_vbat}
             htot = max(1, int(data.get("heap_total", 1) or 1))
             hused = int(data.get("heap_used", 0) or 0)
             self.perf_history.append({

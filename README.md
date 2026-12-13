@@ -61,6 +61,7 @@ Both boards avoid `0, 3, 19, 20, 26-37, 43, 44, 45, 46, 48`.
 | `GC9A01` 1.28" 240×240 Round IPS | CS / MOSI / SCLK / DC / RST | `10 / 11 / 12 / 13 / 14` |
 | `INMP441` I2S Mic (I2S0) | SCK / WS / SD | `39 / 40 / 41` |
 | `NS4168` / `MAX98357A` I2S Amp (I2S1) | BCLK / LRC / DIN | `1 / 2 / 42` |
+| Battery ADC (1S LiPo via `100kΩ / 100kΩ` divider) | `VBAT+ -> 100kΩ -> GPIO 5 -> 100kΩ -> GND` | `5` (`ADC1_CH4`) |
 | Onboard Mood RGB LED | Data | `48` |
 
 ### Node A (Optional Dual-ESP32) — AITRIP ESP-WROOM-32 (`firmware/node_a_body/src/pins.h`, default `esp32_wroom_node_a`)
@@ -129,6 +130,7 @@ When testing on a single **Lonely Binary ESP32-S3 N16R8** with the **Expansion B
 |---|---|---|
 | `TK37` (Passive Buzzer) | `VCC -> 3V3`, `GND -> GND`, `Signal -> GPIO 18`, `NC -> leave open` | Plays Vector-style mood chirps |
 | `TK27` (Analog Mic Sensor) | `VCC -> 3V3`, `GND -> GND`, `Signal -> GPIO 8`, `NC -> leave open` | Sound/clap wake-up (`ADC1`); use `INMP441` for full AI voice |
+| Battery ADC *(optional LiPo)* | `VBAT+ -> 100kΩ -> GPIO 5 -> 100kΩ -> GND` | `GPIO 5` (`ADC1_CH4`) | Feeds `≤ 20%` Auto Battery Saver directly on Single-ESP32 builds |
 
 ## Power Rail (1S 3000mAh LiPo + Teyleten 5V 2A UPS + ProCircFix 3.3V Buck)
 - **Charger / Boost:** Leave Teyleten `5V 2A` USB-C board at default **`4.2V`** (do **not** bridge `4.35V`) with a **1000 µF** capacitor across `5V`/`GND`.

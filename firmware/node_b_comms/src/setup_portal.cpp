@@ -957,7 +957,9 @@ void handle_get_status() {
     doc["ssid"]         = cfg.wifi_ssid;
     doc["conn_mode"]    = cfg.conn_mode;
     doc["ws_connected"] = ws_client_is_connected();
-    doc["vbat"]         = last_vbat;
+    float rep_vbat = grace_power_get_vbat();
+    doc["vbat"]         = roundf(rep_vbat * 100.0f) / 100.0f;
+    doc["vbat_source"]  = grace_power_get_vbat_source();
     doc["node_a_mode"]  = last_node_a_mode;
     String out;
     serializeJson(doc, out);

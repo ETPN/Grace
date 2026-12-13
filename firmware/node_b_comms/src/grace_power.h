@@ -20,6 +20,8 @@ String grace_power_get_effective_profile();
 bool grace_power_get_auto_saver();
 bool grace_power_is_auto_saver_active();
 int grace_power_get_battery_pct();
+float grace_power_get_vbat();
+String grace_power_get_vbat_source();
 float grace_power_get_wifi_tx_dbm();
 bool grace_power_get_wifi_sleep();
 String grace_power_json();

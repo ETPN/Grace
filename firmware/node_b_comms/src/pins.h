@@ -71,3 +71,6 @@ static_assert(is_allowed_gpio(PIN_UART1_TX), "Forbidden GPIO: PIN_UART1_TX");
 static_assert(is_allowed_gpio(PIN_UART1_RX), "Forbidden GPIO: PIN_UART1_RX");
 static_assert(is_allowed_gpio(PIN_FREE_1), "Forbidden GPIO: PIN_FREE_1");
 static_assert(is_allowed_gpio(PIN_FREE_2), "Forbidden GPIO: PIN_FREE_2");
+#ifdef VBAT_ADC_PIN
+static_assert(is_allowed_gpio(VBAT_ADC_PIN), "Forbidden GPIO: VBAT_ADC_PIN");
+#endif

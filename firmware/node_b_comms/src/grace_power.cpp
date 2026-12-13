@@ -6,6 +6,7 @@
 #include <ArduinoJson.h>
 #include <Preferences.h>
 #include <WiFi.h>
+#include <math.h>
 
 namespace {
 
@@ -22,6 +23,9 @@ String reading_speed = "normal";
 bool desk_clock_enabled = true;
 int last_batt_pct = -1;
 float last_vbat_seen = 0.0f;
+String vbat_source = "usb";
+uint32_t last_node_a_vbat_ms = 0;
+uint32_t last_local_vbat_ms = 0;
 
 uint32_t applied_cpu_mhz = 0;
 int applied_wifi_sleep = -1;
@@ -115,11 +119,70 @@ void apply_hardware_state(bool force = false) {
     local_eyes_set_backlight_pct(bl_pct);
 }
 
+void apply_battery_reading(float vbat, const char* src) {
+    last_vbat_seen = vbat;
+    last_batt_pct = calc_lipo_pct(vbat);
+    vbat_source = src ? String(src) : "usb";
+
+    if (!auto_saver_enabled || last_batt_pct < 0) {
+        if (auto_saver_active) {
+            auto_saver_active = false;
+            apply_hardware_state(false);
+        }
+        return;
+    }
+
+    if (!auto_saver_active && last_batt_pct <= 20) {
+        auto_saver_active = true;
+        apply_hardware_state(false);
+        uart_send_emote("hungry", 5000);
+        uart_send_say("Battery at 20% or below! Switching to Battery Saver.", 0);
+    } else if (auto_saver_active && last_batt_pct >= 25) {
+        auto_saver_active = false;
+        apply_hardware_state(false);
+    }
+}
+
+#ifdef VBAT_ADC_PIN
+#ifndef VBAT_DIVIDER_RATIO
+#define VBAT_DIVIDER_RATIO 2.0f
+#endif
+
+float sample_local_vbat() {
+    pinMode(VBAT_ADC_PIN, INPUT_PULLDOWN);
+    delayMicroseconds(250);
+    uint32_t mv_pd = analogReadMilliVolts(VBAT_ADC_PIN);
+    pinMode(VBAT_ADC_PIN, INPUT);
+    delayMicroseconds(250);
+    if (mv_pd < 500U) {
+        return 0.0f;
+    }
+
+    uint32_t sum_mv = 0;
+    for (int i = 0; i < 8; ++i) {
+        sum_mv += analogReadMilliVolts(VBAT_ADC_PIN);
+    }
+    float raw_v = (static_cast<float>(sum_mv) / 8000.0f) * static_cast<float>(VBAT_DIVIDER_RATIO);
+    if (raw_v < 2.60f || raw_v > 9.00f) {
+        return 0.0f;
+    }
+    if (last_vbat_seen > 0.5f && vbat_source == "local") {
+        return last_vbat_seen * 0.75f + raw_v * 0.25f;
+    }
+    return raw_v;
+}
+#endif
+
 }  // namespace
 
 void grace_power_init() {
     if (initialized) return;
     initialized = true;
+
+#ifdef VBAT_ADC_PIN
+    analogReadResolution(12);
+    analogSetPinAttenuation(VBAT_ADC_PIN, ADC_11db);
+#endif
 
     Preferences prefs;
     if (prefs.begin(PWR_NS, true)) {
@@ -144,6 +207,14 @@ void grace_power_init() {
 void grace_power_loop() {
     if (!initialized) grace_power_init();
     uint32_t now = millis();
+#ifdef VBAT_ADC_PIN
+    if ((last_node_a_vbat_ms == 0 || (now - last_node_a_vbat_ms) >= 10000U) &&
+        (last_local_vbat_ms == 0 || (now - last_local_vbat_ms) >= 2000U)) {
+        last_local_vbat_ms = now;
+        float v = sample_local_vbat();
+        apply_battery_reading(v, (v > 0.5f) ? "local" : "usb");
+    }
+#endif
     if (now - last_eval_ms < 500U) return;
     last_eval_ms = now;
     apply_hardware_state(false);
@@ -182,25 +253,11 @@ void grace_power_set_auto_saver(bool enabled) {
 
 void grace_power_update_vbat(float vbat) {
     if (!initialized) grace_power_init();
-    last_vbat_seen = vbat;
-    last_batt_pct = calc_lipo_pct(vbat);
-
-    if (!auto_saver_enabled || last_batt_pct < 0) {
-        if (auto_saver_active) {
-            auto_saver_active = false;
-            apply_hardware_state(false);
-        }
-        return;
-    }
-
-    if (!auto_saver_active && last_batt_pct <= 20) {
-        auto_saver_active = true;
-        apply_hardware_state(false);
-        uart_send_emote("hungry", 5000);
-        uart_send_say("Battery at 20% or below! Switching to Battery Saver.", 0);
-    } else if (auto_saver_active && last_batt_pct >= 25) {
-        auto_saver_active = false;
-        apply_hardware_state(false);
+    if (vbat > 0.5f) {
+        last_node_a_vbat_ms = millis();
+        apply_battery_reading(vbat, "node_a");
+    } else if (vbat_source == "node_a") {
+        apply_battery_reading(0.0f, "usb");
     }
 }
 
@@ -248,6 +305,8 @@ String grace_power_get_effective_profile() { return effective_profile_name(); }
 bool grace_power_get_auto_saver() { return auto_saver_enabled; }
 bool grace_power_is_auto_saver_active() { return auto_saver_active; }
 int grace_power_get_battery_pct() { return last_batt_pct; }
+float grace_power_get_vbat() { return last_vbat_seen; }
+String grace_power_get_vbat_source() { return vbat_source; }
 float grace_power_get_wifi_tx_dbm() { return current_tx_dbm; }
 bool grace_power_get_wifi_sleep() { return current_wifi_sleep; }
 
@@ -258,6 +317,8 @@ String grace_power_json() {
     doc["auto_battery_saver"] = auto_saver_enabled;
     doc["auto_saver_active"] = auto_saver_active;
     doc["battery_pct"] = last_batt_pct;
+    doc["vbat"] = roundf(last_vbat_seen * 100.0f) / 100.0f;
+    doc["vbat_source"] = vbat_source;
     doc["cpu_mhz"] = ESP.getCpuFreqMHz();
     doc["backlight_pct"] = local_eyes_get_backlight_pct();
     doc["wifi_tx_dbm"] = current_tx_dbm;

@@ -115,6 +115,8 @@ String sys_perf_json() {
     doc["auto_battery_saver"] = grace_power_get_auto_saver();
     doc["auto_saver_active"]  = grace_power_is_auto_saver_active();
     doc["battery_pct"]   = grace_power_get_battery_pct();
+    doc["vbat"]          = roundf(grace_power_get_vbat() * 100.0f) / 100.0f;
+    doc["vbat_source"]   = grace_power_get_vbat_source();
     doc["backlight_pct"] = local_eyes_get_backlight_pct();
     doc["wifi_tx_dbm"]   = grace_power_get_wifi_tx_dbm();
     doc["wifi_sleep"]    = grace_power_get_wifi_sleep();
