@@ -3,6 +3,8 @@
 #include "uart_bridge.h"
 #include "ws_client.h"
 #include "direct_ai.h"
+#include "grace_cron.h"
+#include "grace_memory.h"
 #include "sys_perf.h"
 
 #include <WiFi.h>
@@ -274,6 +276,36 @@ summary{cursor:pointer;font-size:12px;color:var(--m)}
       <summary>System Performance (CPU / RAM / Temp)</summary>
       <div id="perf-grid" class="sub" style="display:grid;gap:6px;margin-top:8px">Loading telemetry...</div>
     </details>
+    <details id="agent-box" ontoggle="if(this.open)loadAgent()">
+      <summary>Memory &amp; Schedules (NVS / NTP Cron)</summary>
+      <div style="display:grid;gap:8px;margin-top:8px">
+        <div id="agent-time" class="sub">Time: loading...</div>
+        <div class="row" style="gap:6px">
+          <input id="tz-in" placeholder="POSIX TZ (e.g. EST5EDT,M3.2.0,M11.1.0)" style="flex:1">
+          <button class="btn-sec" onclick="saveTz()">Set TZ</button>
+        </div>
+        <div class="sub" style="font-weight:600;margin-top:4px">Saved Memories</div>
+        <div id="mem-list" class="sub">No memories yet.</div>
+        <div class="row" style="gap:6px">
+          <input id="mem-k" placeholder="Key (e.g. favorite_cookie)" style="flex:1">
+          <input id="mem-v" placeholder="Value" style="flex:1">
+          <button class="btn-sec" onclick="saveMem()">Save</button>
+          <button class="btn-sec" onclick="clearMem()">Clear</button>
+        </div>
+        <div class="sub" style="font-weight:600;margin-top:4px">Timers &amp; Daily Schedules</div>
+        <div id="cron-list" class="sub">No active timers or schedules.</div>
+        <div class="row" style="gap:6px">
+          <input id="cron-sec" type="number" min="1" placeholder="Sec (e.g. 30)" style="width:110px">
+          <input id="cron-msg" placeholder="Reminder message" style="flex:1">
+          <button class="btn-sec" onclick="addTimer()">+ Timer</button>
+        </div>
+        <div class="row" style="gap:6px">
+          <input id="cron-hm" placeholder="HH:MM (24h)" style="width:110px">
+          <input id="cron-dmsg" placeholder="Daily reminder message" style="flex:1">
+          <button class="btn-sec" onclick="addDaily()">+ Daily</button>
+        </div>
+      </div>
+    </details>
   </div>
 </div>
 <script>
@@ -287,7 +319,7 @@ let curMood="neutral",msvc="ytmusic",mbr="chrome",mout="robot",rsta="lofi",musTa
 });
 drawMoods();
 const PRESETS={
-  gemini:["https://generativelanguage.googleapis.com/v1beta/openai","gemini-2.5-flash"],
+  gemini:["https://generativelanguage.googleapis.com/v1beta/openai","gemini-3.5-flash-lite"],
   openai:["https://api.openai.com/v1","gpt-4o-mini"],
   anthropic:["https://api.anthropic.com","claude-sonnet-4-20250514"],
   openrouter:["https://openrouter.ai/api/v1","google/gemini-2.5-flash"],
@@ -527,7 +559,7 @@ async function loadCfg(){
   document.getElementById("rport").value=c.relay_port||8765;
   document.getElementById("aprov").value=c.ai_provider||"gemini";
   document.getElementById("aurl").value=c.ai_base_url||"https://generativelanguage.googleapis.com/v1beta/openai";
-  document.getElementById("amod").value=c.ai_model||"gemini-2.5-flash";
+  document.getElementById("amod").value=c.ai_model||"gemini-3.5-flash-lite";
   document.getElementById("aktag").textContent=c.api_key_set?"(saved)":"";
   if(c.eye_color)syncCol(c.eye_color);
   pickBrain(c.conn_mode||"relay",c.ai_provider||"gemini");
@@ -610,7 +642,74 @@ async function loadPerf(){
       `<div>Wi-Fi: ${p.wifi_rssi} dBm &middot; Uptime: ${p.uptime_s}s</div>`;
   }catch(e){}
 }
-(async()=>{const c=await loadCfg();const s=await loadStatus();setView(!c.wifi_ssid||(s&&s.ap_mode));setInterval(loadStatus,3000);setInterval(loadPerf,3000);})();
+async function loadAgent(){
+  const box=document.getElementById("agent-box");
+  if(!box||!box.open)return;
+  try{
+    const [mRes,cRes]=await Promise.all([fetch("/api/memory"),fetch("/api/cron")]);
+    const mj=await mRes.json(),cj=await cRes.json();
+    const tEl=document.getElementById("agent-time");
+    if(tEl)tEl.textContent="Local Time: "+(cj.time||"unsynced")+" ("+(cj.tz||"")+")";
+    const tzEl=document.getElementById("tz-in");
+    if(tzEl&&!tzEl.value&&cj.tz)tzEl.value=cj.tz;
+    const mEl=document.getElementById("mem-list");
+    if(mEl){
+      const items=mj.memories||[];
+      mEl.innerHTML=items.length?items.map(x=>`<div class="row" style="justify-content:space-between;padding:3px 0"><span><b>${x.key}</b>: ${x.value}</span><button class="btn-sec" style="padding:2px 8px" onclick="delMem('${x.key}')">x</button></div>`).join(""):"No memories saved.";
+    }
+    const cEl=document.getElementById("cron-list");
+    if(cEl){
+      const jobs=cj.jobs||[];
+      cEl.innerHTML=jobs.length?jobs.map(j=>{
+        const when=j.kind==="daily"?(String(j.hour).padStart(2,"0")+":"+String(j.minute).padStart(2,"0")+" daily"):(j.remaining_s+"s left");
+        return `<div class="row" style="justify-content:space-between;padding:3px 0"><span>#${j.id} [${when}] ${j.message}</span><button class="btn-sec" style="padding:2px 8px" onclick="delCron(${j.id})">x</button></div>`;
+      }).join(""):"No active timers or schedules.";
+    }
+  }catch(e){}
+}
+async function saveTz(){
+  const tz=document.getElementById("tz-in").value.trim();
+  if(!tz)return;
+  await fetch("/api/cron",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"tz",tz})});
+  loadAgent();
+}
+async function saveMem(){
+  const key=document.getElementById("mem-k").value.trim(),value=document.getElementById("mem-v").value.trim();
+  if(!key||!value)return;
+  await fetch("/api/memory",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"set",key,value})});
+  document.getElementById("mem-k").value="";document.getElementById("mem-v").value="";
+  loadAgent();
+}
+async function delMem(key){
+  await fetch("/api/memory",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"delete",key})});
+  loadAgent();
+}
+async function clearMem(){
+  await fetch("/api/memory",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"clear"})});
+  loadAgent();
+}
+async function addTimer(){
+  const delay_seconds=parseInt(document.getElementById("cron-sec").value||"0",10);
+  const message=document.getElementById("cron-msg").value.trim();
+  if(!delay_seconds||!message)return;
+  await fetch("/api/cron",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"timer",delay_seconds,message})});
+  document.getElementById("cron-msg").value="";
+  loadAgent();
+}
+async function addDaily(){
+  const hm=(document.getElementById("cron-hm").value||"").split(":");
+  const message=document.getElementById("cron-dmsg").value.trim();
+  if(hm.length!==2||!message)return;
+  const hour=parseInt(hm[0],10),minute=parseInt(hm[1],10);
+  await fetch("/api/cron",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"daily",hour,minute,message})});
+  document.getElementById("cron-dmsg").value="";
+  loadAgent();
+}
+async function delCron(id){
+  await fetch("/api/cron",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"delete",id})});
+  loadAgent();
+}
+(async()=>{const c=await loadCfg();const s=await loadStatus();setView(!c.wifi_ssid||(s&&s.ap_mode));setInterval(loadStatus,3000);setInterval(loadPerf,3000);setInterval(loadAgent,3000);})();
 </script>
 </body>
 </html>)rawliteral";
@@ -625,13 +724,20 @@ void load_config_from_nvs() {
     cfg.ai_provider = prefs.getString("aprov", "gemini");
     cfg.ai_api_key  = prefs.getString("akey", "");
     cfg.ai_base_url = prefs.getString("aurl", "https://generativelanguage.googleapis.com/v1beta/openai");
-    cfg.ai_model    = prefs.getString("amod", "gemini-2.5-flash");
+    cfg.ai_model    = prefs.getString("amod", "gemini-3.5-flash-lite");
     cfg.eye_color     = prefs.getString("color", "#00E5FF");
     cfg.music_service = prefs.getString("msvc", "ytmusic");
     cfg.music_browser = prefs.getString("mbr", "chrome");
     cfg.music_output  = prefs.getString("mout", "robot");
     cfg.radio_station = prefs.getString("rsta", "lofi");
     prefs.end();
+
+    if (cfg.ai_provider == "gemini" && cfg.ai_model == "gemini-2.5-flash") {
+        cfg.ai_model = "gemini-3.5-flash-lite";
+        prefs.begin("wv_cfg", false);
+        prefs.putString("amod", cfg.ai_model);
+        prefs.end();
+    }
 
     if (cfg.wifi_ssid.isEmpty() && strcmp(WIFI_SSID, "YOUR_WIFI_SSID") != 0) {
         cfg.wifi_ssid = WIFI_SSID;
@@ -659,6 +765,13 @@ void save_config_to_nvs() {
     prefs.putString("mout", cfg.music_output);
     prefs.putString("rsta", cfg.radio_station);
     prefs.end();
+
+    if (cfg.ai_provider == "gemini" && cfg.ai_model == "gemini-2.5-flash") {
+        cfg.ai_model = "gemini-3.5-flash-lite";
+        prefs.begin("wv_cfg", false);
+        prefs.putString("amod", cfg.ai_model);
+        prefs.end();
+    }
 }
 
 void handle_root() {
@@ -755,6 +868,13 @@ void handle_face() {
             prefs.begin("wv_cfg", false);
             prefs.putString("color", cfg.eye_color);
             prefs.end();
+
+    if (cfg.ai_provider == "gemini" && cfg.ai_model == "gemini-2.5-flash") {
+        cfg.ai_model = "gemini-3.5-flash-lite";
+        prefs.begin("wv_cfg", false);
+        prefs.putString("amod", cfg.ai_model);
+        prefs.end();
+    }
             uart_send_color(c.c_str());
         }
     }
@@ -775,9 +895,6 @@ void handle_chat() {
         return;
     }
     String reply = direct_ai_prompt(doc["prompt"].as<const char*>());
-    if (!reply.isEmpty()) {
-        uart_send_say(reply.c_str());
-    }
     JsonDocument res;
     res["reply"] = reply;
     String out;
@@ -822,6 +939,70 @@ void handle_pair() {
     res["ok"] = true;
     res["relay_host"] = cfg.relay_host;
     res["relay_port"] = cfg.relay_port;
+    String out;
+    serializeJson(res, out);
+    server.send(200, "application/json", out);
+}
+
+void handle_get_memory() {
+    send_cors();
+    server.send(200, "application/json", grace_memory_list_json());
+}
+
+void handle_post_memory() {
+    send_cors();
+    JsonDocument doc;
+    if (deserializeJson(doc, server.arg("plain")) != DeserializationError::Ok) {
+        server.send(400, "application/json", "{\"error\":\"bad json\"}");
+        return;
+    }
+    String action = doc["action"] | "set";
+    bool ok = false;
+    if (action == "set") {
+        ok = grace_memory_set(doc["key"] | "", doc["value"] | "");
+    } else if (action == "delete") {
+        ok = grace_memory_delete(doc["key"] | "");
+    } else if (action == "clear") {
+        grace_memory_clear();
+        ok = true;
+    }
+    JsonDocument res;
+    res["ok"] = ok;
+    String out;
+    serializeJson(res, out);
+    server.send(200, "application/json", out);
+}
+
+void handle_get_cron() {
+    send_cors();
+    server.send(200, "application/json", grace_cron_list_json());
+}
+
+void handle_post_cron() {
+    send_cors();
+    JsonDocument doc;
+    if (deserializeJson(doc, server.arg("plain")) != DeserializationError::Ok) {
+        server.send(400, "application/json", "{\"error\":\"bad json\"}");
+        return;
+    }
+    String action = doc["action"] | "";
+    JsonDocument res;
+    if (action == "timer") {
+        uint32_t id = grace_cron_add_timer(doc["delay_seconds"] | 0, doc["message"] | "", doc["mood"] | "happy");
+        res["ok"] = (id > 0);
+        res["id"] = id;
+    } else if (action == "daily") {
+        uint32_t id = grace_cron_add_daily(doc["hour"] | -1, doc["minute"] | -1, doc["message"] | "", doc["mood"] | "happy");
+        res["ok"] = (id > 0);
+        res["id"] = id;
+    } else if (action == "delete") {
+        res["ok"] = grace_cron_delete(doc["id"] | 0);
+    } else if (action == "tz") {
+        res["ok"] = grace_cron_set_tz(doc["tz"] | "");
+    } else {
+        res["ok"] = false;
+        res["error"] = "unknown action";
+    }
     String out;
     serializeJson(res, out);
     server.send(200, "application/json", out);
@@ -887,6 +1068,12 @@ void setup_portal_init() {
     server.on("/api/status", HTTP_OPTIONS, handle_options);
     server.on("/api/perf", HTTP_GET, handle_get_perf);
     server.on("/api/perf", HTTP_OPTIONS, handle_options);
+    server.on("/api/memory", HTTP_GET, handle_get_memory);
+    server.on("/api/memory", HTTP_POST, handle_post_memory);
+    server.on("/api/memory", HTTP_OPTIONS, handle_options);
+    server.on("/api/cron", HTTP_GET, handle_get_cron);
+    server.on("/api/cron", HTTP_POST, handle_post_cron);
+    server.on("/api/cron", HTTP_OPTIONS, handle_options);
     server.on("/api/face", HTTP_POST, handle_face);
     server.on("/api/face", HTTP_OPTIONS, handle_options);
     server.on("/api/chat", HTTP_POST, handle_chat);
