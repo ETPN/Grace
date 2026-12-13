@@ -137,6 +137,10 @@ void handle_usb_bench_line(const char* line) {
         feedback_purr(500);
         return;
     }
+    if (strcmp(line, "cyan") == 0)   { eyes_set_color(0x00E5FF); Serial.println("Color -> cyan"); return; }
+    if (strcmp(line, "green") == 0)  { eyes_set_color(0x00FF66); Serial.println("Color -> green"); return; }
+    if (strcmp(line, "amber") == 0)  { eyes_set_color(0xFFB300); Serial.println("Color -> amber"); return; }
+    if (strcmp(line, "purple") == 0) { eyes_set_color(0xC060FF); Serial.println("Color -> purple"); return; }
     EyeMood mood = parse_eye_mood(line);
     eyes_set_mood(mood, 3000);
     feedback_chirp(mood);

@@ -8,6 +8,7 @@
 constexpr int DISPLAY_WIDTH  = 240;
 constexpr int DISPLAY_HEIGHT = 240;
 constexpr int DISPLAY_ROTATION = 0;
+constexpr uint32_t DEFAULT_EYE_COLOR_HEX = 0x00E5FF; // Cyan (0x00FF66 Green, 0xFFB300 Amber, 0xC060FF Purple)
 
 // Phase 1 vs Phase 2 feature toggles
 #define MOBILITY_ENABLED           0  // 0 = Phase 1 (Face & Connectivity), 1 = Phase 2 (TB6612FNG + TT motors)

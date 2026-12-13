@@ -11,32 +11,36 @@ constexpr uint8_t BLK_LEDC_CH   = 4;
 constexpr uint32_t BLK_LEDC_HZ  = 5000;
 constexpr uint8_t BLK_LEDC_BITS = 8;
 
-// Cyan Vector-style eye color
-constexpr uint32_t EYE_COLOR_HEX = 0x00E5FF;
-constexpr uint32_t BG_COLOR_HEX  = 0x000000;
+constexpr uint32_t BG_COLOR_HEX = 0x000000;
 
 TFT_eSPI tft = TFT_eSPI();
 lv_disp_draw_buf_t draw_buf;
 lv_color_t buf1[DISPLAY_WIDTH * 20];
 
-lv_obj_t* left_eye  = nullptr;
-lv_obj_t* right_eye = nullptr;
-lv_obj_t* left_lid  = nullptr;
-lv_obj_t* right_lid = nullptr;
+lv_obj_t* left_eye    = nullptr;
+lv_obj_t* right_eye   = nullptr;
+lv_obj_t* left_lid    = nullptr;
+lv_obj_t* right_lid   = nullptr;
+lv_obj_t* left_cheek  = nullptr;
+lv_obj_t* right_cheek = nullptr;
 
 portMUX_TYPE mood_mux = portMUX_INITIALIZER_UNLOCKED;
 volatile EyeMood target_mood = EyeMood::NEUTRAL;
 volatile uint32_t mood_expire_ms = 0;
+volatile uint32_t target_color_hex = DEFAULT_EYE_COLOR_HEX;
+uint32_t applied_color_hex = DEFAULT_EYE_COLOR_HEX;
 
 struct EyeGeometry {
     float lw, lh;
     float rw, rh;
     float offset_x, offset_y;
     float lid_top_l, lid_top_r;
-    int radius;
+    float brow_angle_l, brow_angle_r; // tenths of a degree
+    float cheek_lift;
+    float radius;
 };
 
-EyeGeometry cur_geo = {64, 80, 64, 80, 0, 0, 0, 0, 18};
+EyeGeometry cur_geo = {64, 80, 64, 80, 0, 0, 0, 0, 0, 0, 0, 18};
 
 uint32_t next_blink_ms = 2500;
 bool blinking = false;
@@ -57,12 +61,13 @@ void disp_flush_cb(lv_disp_drv_t* disp, const lv_area_t* area, lv_color_t* color
 }
 
 EyeGeometry target_geometry_for(EyeMood mood, uint32_t now_ms) {
-    EyeGeometry g = {64, 80, 64, 80, 0, 0, 0, 0, 18};
+    EyeGeometry g = {64, 80, 64, 80, 0, 0, 0, 0, 0, 0, 0, 18};
     switch (mood) {
         case EyeMood::HAPPY:
             g.lh = 52; g.rh = 52;
             g.lw = 70; g.rw = 70;
             g.offset_y = -6;
+            g.cheek_lift = 24;
             g.radius = 26;
             break;
         case EyeMood::CURIOUS:
@@ -96,6 +101,8 @@ EyeGeometry target_geometry_for(EyeMood mood, uint32_t now_ms) {
             g.lw = 66; g.lh = 60;
             g.rw = 66; g.rh = 60;
             g.lid_top_l = 24; g.lid_top_r = 24;
+            g.brow_angle_l = 180;
+            g.brow_angle_r = -180;
             g.radius = 10;
             break;
         case EyeMood::NEUTRAL:
@@ -137,10 +144,10 @@ void eyes_init() {
     lv_obj_set_style_bg_color(scr, lv_color_hex(BG_COLOR_HEX), 0);
     lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
 
-    auto make_eye = [&](lv_obj_t*& eye_obj, lv_obj_t*& lid_obj) {
+    auto make_eye = [&](lv_obj_t*& eye_obj, lv_obj_t*& lid_obj, lv_obj_t*& cheek_obj) {
         eye_obj = lv_obj_create(scr);
         lv_obj_remove_style_all(eye_obj);
-        lv_obj_set_style_bg_color(eye_obj, lv_color_hex(EYE_COLOR_HEX), 0);
+        lv_obj_set_style_bg_color(eye_obj, lv_color_hex(DEFAULT_EYE_COLOR_HEX), 0);
         lv_obj_set_style_bg_opa(eye_obj, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(eye_obj, 18, 0);
 
@@ -148,10 +155,16 @@ void eyes_init() {
         lv_obj_remove_style_all(lid_obj);
         lv_obj_set_style_bg_color(lid_obj, lv_color_hex(BG_COLOR_HEX), 0);
         lv_obj_set_style_bg_opa(lid_obj, LV_OPA_COVER, 0);
+
+        cheek_obj = lv_obj_create(scr);
+        lv_obj_remove_style_all(cheek_obj);
+        lv_obj_set_style_bg_color(cheek_obj, lv_color_hex(BG_COLOR_HEX), 0);
+        lv_obj_set_style_bg_opa(cheek_obj, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(cheek_obj, LV_RADIUS_CIRCLE, 0);
     };
 
-    make_eye(left_eye, left_lid);
-    make_eye(right_eye, right_lid);
+    make_eye(left_eye, left_lid, left_cheek);
+    make_eye(right_eye, right_lid, right_cheek);
 }
 
 void eyes_set_mood(EyeMood mood, uint32_t duration_ms) {
@@ -169,6 +182,12 @@ EyeMood eyes_get_mood() {
     return m;
 }
 
+void eyes_set_color(uint32_t rgb_hex) {
+    portENTER_CRITICAL(&mood_mux);
+    target_color_hex = rgb_hex;
+    portEXIT_CRITICAL(&mood_mux);
+}
+
 void eyes_set_brightness(uint8_t pct) {
     if (PIN_TFT_BLK < 0) return;
     if (pct > 100) pct = 100;
@@ -181,12 +200,20 @@ void eyes_update() {
 
     portENTER_CRITICAL(&mood_mux);
     EyeMood mood = target_mood;
+    uint32_t desired_color = target_color_hex;
     if (mood_expire_ms > 0 && static_cast<int32_t>(now - mood_expire_ms) >= 0) {
         target_mood = EyeMood::NEUTRAL;
         mood = EyeMood::NEUTRAL;
         mood_expire_ms = 0;
     }
     portEXIT_CRITICAL(&mood_mux);
+
+    if (desired_color != applied_color_hex) {
+        applied_color_hex = desired_color;
+        lv_color_t c = lv_color_hex(desired_color);
+        lv_obj_set_style_bg_color(left_eye, c, 0);
+        lv_obj_set_style_bg_color(right_eye, c, 0);
+    }
 
     // Periodic micro-saccades in calm moods
     if (now >= next_saccade_ms) {
@@ -221,14 +248,18 @@ void eyes_update() {
 
     EyeGeometry tgt = target_geometry_for(mood, now);
     const float k = 0.22f;
-    cur_geo.lw        = lerp_f(cur_geo.lw, tgt.lw, k);
-    cur_geo.lh        = lerp_f(cur_geo.lh, tgt.lh, k);
-    cur_geo.rw        = lerp_f(cur_geo.rw, tgt.rw, k);
-    cur_geo.rh        = lerp_f(cur_geo.rh, tgt.rh, k);
-    cur_geo.offset_x  = lerp_f(cur_geo.offset_x, tgt.offset_x + saccade_x, k);
-    cur_geo.offset_y  = lerp_f(cur_geo.offset_y, tgt.offset_y + saccade_y, k);
-    cur_geo.lid_top_l = lerp_f(cur_geo.lid_top_l, tgt.lid_top_l, k);
-    cur_geo.lid_top_r = lerp_f(cur_geo.lid_top_r, tgt.lid_top_r, k);
+    cur_geo.lw           = lerp_f(cur_geo.lw, tgt.lw, k);
+    cur_geo.lh           = lerp_f(cur_geo.lh, tgt.lh, k);
+    cur_geo.rw           = lerp_f(cur_geo.rw, tgt.rw, k);
+    cur_geo.rh           = lerp_f(cur_geo.rh, tgt.rh, k);
+    cur_geo.offset_x     = lerp_f(cur_geo.offset_x, tgt.offset_x + saccade_x, k);
+    cur_geo.offset_y     = lerp_f(cur_geo.offset_y, tgt.offset_y + saccade_y, k);
+    cur_geo.lid_top_l    = lerp_f(cur_geo.lid_top_l, tgt.lid_top_l, k);
+    cur_geo.lid_top_r    = lerp_f(cur_geo.lid_top_r, tgt.lid_top_r, k);
+    cur_geo.brow_angle_l = lerp_f(cur_geo.brow_angle_l, tgt.brow_angle_l, k);
+    cur_geo.brow_angle_r = lerp_f(cur_geo.brow_angle_r, tgt.brow_angle_r, k);
+    cur_geo.cheek_lift   = lerp_f(cur_geo.cheek_lift, tgt.cheek_lift, k);
+    cur_geo.radius       = lerp_f(cur_geo.radius, tgt.radius, k);
 
     const int cx = DISPLAY_WIDTH / 2;
     const int cy = DISPLAY_HEIGHT / 2;
@@ -244,20 +275,40 @@ void eyes_update() {
     int rx = cx + eye_gap - rw / 2 + static_cast<int>(cur_geo.offset_x);
     int ry = cy - rh / 2 + static_cast<int>(cur_geo.offset_y);
 
+    int rad = max(4, static_cast<int>(cur_geo.radius));
     lv_obj_set_pos(left_eye, lx, ly);
     lv_obj_set_size(left_eye, lw, lh);
-    lv_obj_set_style_radius(left_eye, tgt.radius, 0);
+    lv_obj_set_style_radius(left_eye, rad, 0);
 
     lv_obj_set_pos(right_eye, rx, ry);
     lv_obj_set_size(right_eye, rw, rh);
-    lv_obj_set_style_radius(right_eye, tgt.radius, 0);
+    lv_obj_set_style_radius(right_eye, rad, 0);
 
-    int lid_l = static_cast<int>(cur_geo.lid_top_l);
-    int lid_r = static_cast<int>(cur_geo.lid_top_r);
-    lv_obj_set_pos(left_lid, lx - 2, ly - 2);
-    lv_obj_set_size(left_lid, lw + 4, max(0, lid_l));
-    lv_obj_set_pos(right_lid, rx - 2, ry - 2);
-    lv_obj_set_size(right_lid, rw + 4, max(0, lid_r));
+    // Upper eyelids (wider + pivoted for angled angry V-brows)
+    int lid_l_w = lw + 26;
+    int lid_l_h = max(0, static_cast<int>(cur_geo.lid_top_l));
+    lv_obj_set_pos(left_lid, lx - 13, ly - 10);
+    lv_obj_set_size(left_lid, lid_l_w, lid_l_h);
+    lv_obj_set_style_transform_pivot_x(left_lid, lid_l_w / 2, 0);
+    lv_obj_set_style_transform_pivot_y(left_lid, lid_l_h / 2, 0);
+    lv_obj_set_style_transform_angle(left_lid, static_cast<lv_coord_t>(cur_geo.brow_angle_l), 0);
+
+    int lid_r_w = rw + 26;
+    int lid_r_h = max(0, static_cast<int>(cur_geo.lid_top_r));
+    lv_obj_set_pos(right_lid, rx - 13, ry - 10);
+    lv_obj_set_size(right_lid, lid_r_w, lid_r_h);
+    lv_obj_set_style_transform_pivot_x(right_lid, lid_r_w / 2, 0);
+    lv_obj_set_style_transform_pivot_y(right_lid, lid_r_h / 2, 0);
+    lv_obj_set_style_transform_angle(right_lid, static_cast<lv_coord_t>(cur_geo.brow_angle_r), 0);
+
+    // Curved lower cheek crescents for HAPPY mood
+    int cheek_d_l = lw + 16;
+    int cheek_d_r = rw + 16;
+    int lift = static_cast<int>(cur_geo.cheek_lift);
+    lv_obj_set_pos(left_cheek, lx - 8, ly + lh + 2 - lift);
+    lv_obj_set_size(left_cheek, cheek_d_l, cheek_d_l);
+    lv_obj_set_pos(right_cheek, rx - 8, ry + rh + 2 - lift);
+    lv_obj_set_size(right_cheek, cheek_d_r, cheek_d_r);
 
     lv_timer_handler();
 }
