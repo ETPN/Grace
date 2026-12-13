@@ -1,6 +1,8 @@
 # Grace
 
-Dual-ESP32 desktop robot (named in honor of U.S. Navy Rear Admiral Grace Hopper) with LVGL procedural eyes, hardware cliff/pickup reflexes, OV2640 vision, I2S audio, and a pluggable multi-provider AI WebSocket relay.
+Single-ESP32-S3 All-in-One (or optional Dual-ESP32) desktop robot named in honor of U.S. Navy Rear Admiral Grace Hopper — with LVGL procedural eyes, word-wrapped paged subtitles, on-device NVS memory, NTP local cron/timers, multi-turn AI tool calling, I2S/buzzer audio, and an optional Python WebSocket companion hub.
+
+> **Only 1 ESP32 Needed:** A single **Lonely Binary ESP32-S3 N16R8** running `firmware/node_b_comms` (`esp32s3_all_in_one` or `esp32s3_lb_base`) runs Grace's eyes, Wi-Fi setup portal, direct-cloud AI, memory, and timers on-chip with zero second ESP32 required. Dual-ESP32 (`node_a_body` + `node_b_comms`) is only needed when adding a dedicated real-time motor/cliff/IMU safety controller.
 
 > **Quick Start — Grace Companion (Windows):** Download [`Start Grace Companion.bat`](https://raw.githubusercontent.com/ETPN/WannaBeVector/main/Start%20Grace%20Companion.bat) to any folder (even `Downloads`) and double-click it — it automatically downloads the Companion app, installs dependencies, opens `http://localhost:8080`, and shows your PC's IP for Grace.
 
@@ -22,7 +24,10 @@ Dual-ESP32 desktop robot (named in honor of U.S. Navy Rear Admiral Grace Hopper)
 
 ## Architecture
 
-- **`firmware/node_a_body/` (Node A — Body & Reflexes, Wi-Fi OFF):**
+- **Single-ESP32 All-in-One (`firmware/node_b_comms` — Recommended Minimal Build, Only 1 ESP32 Needed):**
+  - **`esp32s3_all_in_one`:** Single **ESP32-S3 N16R8** running 1.28" 240×240 round `GC9A01` LVGL eyes (14 moods), word-wrapped paged subtitles, `INMP441` I2S0 mic + `NS4168`/`MAX98357A` I2S1 amp, onboard `GPIO 48` mood RGB LED, captive Wi-Fi setup portal, standalone Direct-Cloud multi-turn AI tool loop, persistent NVS memory (`/api/memory`), NTP local cron & timers (`/api/cron`), and live Task Manager telemetry (`/api/perf`).
+  - **`esp32s3_lb_base`:** Single **Lonely Binary ESP32-S3 N16R8** + **Expansion Base** + 15-pin 1.8" 128×160 `ST7735` LCD (zero jumper wires) + `TK37` passive buzzer mood chirps + `TK27` analog wake mic, with the same on-device eyes, paged subtitles, portal, Direct-Cloud AI, NVS memory, and NTP cron/timers.
+- **`firmware/node_a_body/` (Optional Node A — Dedicated Body & Reflexes, Wi-Fi OFF):**
   - Default target: **AITRIP ESP-WROOM-32 (30-pin)** (`esp32_wroom_node_a`); also supports **ESP32-S3 N16R8** (`esp32s3_node_a`)
   - **Teyleten 1.28" 240x240 Round IPS (`GC9A01`)** with LVGL 8.4 procedural eyes across 8 moods
   - `TB6612FNG` dual tread driver + `HEAD_TILT` / `LIFT_ARM` 50 Hz servos
@@ -50,7 +55,15 @@ Dual-ESP32 desktop robot (named in honor of U.S. Navy Rear Admiral Grace Hopper)
 
 Both boards avoid `0, 3, 19, 20, 26-37, 43, 44, 45, 46, 48`.
 
-### Node A — AITRIP ESP-WROOM-32 (`firmware/node_a_body/src/pins.h`, default `esp32_wroom_node_a`)
+### Single-ESP32 All-in-One — `esp32s3_all_in_one` (`firmware/node_b_comms/platformio.ini` — Recommended Minimal Build)
+| Subsystem | Signal | GPIO |
+|---|---|---|
+| `GC9A01` 1.28" 240×240 Round IPS | CS / MOSI / SCLK / DC / RST | `10 / 11 / 12 / 13 / 14` |
+| `INMP441` I2S Mic (I2S0) | SCK / WS / SD | `39 / 40 / 41` |
+| `NS4168` / `MAX98357A` I2S Amp (I2S1) | BCLK / LRC / DIN | `1 / 2 / 42` |
+| Onboard Mood RGB LED | Data | `48` |
+
+### Node A (Optional Dual-ESP32) — AITRIP ESP-WROOM-32 (`firmware/node_a_body/src/pins.h`, default `esp32_wroom_node_a`)
 *(Alternate `esp32s3_node_a` pinout for ESP32-S3 N16R8 bench-testing is also in `pins.h`.)*
 
 | Subsystem | Signal | GPIO |
@@ -133,11 +146,20 @@ When testing on a single **Lonely Binary ESP32-S3 N16R8** with the **Expansion B
 - **Option 2 — Relay Web Dashboard:** Start `.\.venv\Scripts\python.exe relay\server.py` and open `http://localhost:8080` (or `http://<PC-IP>:8080`) in your browser to configure AI providers/keys, eye colors/moods, and music.
 - *(Manual fallback: copy `relay/.env.example` -> `relay/.env` and `firmware/node_b_comms/src/secrets.h.example` -> `firmware/node_b_comms/src/secrets.h`; both are gitignored.)*
 
-### 2. Build Firmware
+### 2. Build & Flash Firmware
 ```powershell
+# Single-ESP32 All-in-One (Recommended — 1.28" 240x240 Round GC9A01 + I2S Audio):
+.\.pio-venv\Scripts\pio.exe run -d firmware\node_b_comms -e esp32s3_all_in_one -t upload
+
+# Single-ESP32 All-in-One (Lonely Binary Expansion Base + 15-pin ST7735 LCD):
+.\.pio-venv\Scripts\pio.exe run -d firmware\node_b_comms -e esp32s3_lb_base -t upload
+
+# Build all three node_b_comms targets (esp32s3_node_b, esp32s3_all_in_one, esp32s3_lb_base):
+.\.pio-venv\Scripts\pio.exe run -d firmware\node_b_comms
+
+# Optional Dual-ESP32 Body Node A:
 .\.pio-venv\Scripts\pio.exe run -d firmware\node_a_body -e esp32_wroom_node_a
 .\.pio-venv\Scripts\pio.exe run -d firmware\node_a_body -e esp32s3_node_a
-.\.pio-venv\Scripts\pio.exe run -d firmware\node_b_comms
 ```
 
 ### 3. Run Relay Tests & Server
