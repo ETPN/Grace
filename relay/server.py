@@ -128,8 +128,9 @@ async def _default_grace_http(
     path: str,
     payload: dict[str, Any] | None = None,
     timeout: float = 1.5,
+    port: int = 80,
 ) -> dict[str, Any] | None:
-    """Send a direct HTTP/1.1 JSON request to Grace on port 80 without proxy interference."""
+    """Send a direct HTTP/1.1 JSON request to Grace without proxy interference."""
     if not host:
         return None
     body_bytes = json.dumps(payload).encode("utf-8") if payload is not None else b""
@@ -145,10 +146,26 @@ async def _default_grace_http(
 
     writer: asyncio.StreamWriter | None = None
     try:
-        reader, writer = await asyncio.wait_for(asyncio.open_connection(host, 80), timeout=timeout)
+        reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=timeout)
         writer.write(raw_req)
         await asyncio.wait_for(writer.drain(), timeout=timeout)
-        raw_resp = await asyncio.wait_for(reader.read(65536), timeout=timeout)
+        raw_head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=timeout)
+        head_lines = raw_head.decode("ascii", errors="replace").split("\r\n")
+        if not head_lines or not head_lines[0]:
+            return None
+        status_code = int(head_lines[0].split(" ")[1])
+        if status_code >= 400:
+            return None
+        content_length: int | None = None
+        for line in head_lines[1:]:
+            if ":" in line:
+                k, v = line.split(":", 1)
+                if k.strip().lower() == "content-length":
+                    content_length = max(0, min(65536, int(v.strip())))
+        if content_length is not None:
+            resp_body = await asyncio.wait_for(reader.readexactly(content_length), timeout=timeout)
+        else:
+            resp_body = await asyncio.wait_for(reader.read(), timeout=timeout)
     except Exception:
         return None
     finally:
@@ -159,15 +176,6 @@ async def _default_grace_http(
             except Exception:
                 pass
 
-    head, _, resp_body = raw_resp.partition(b"\r\n\r\n")
-    if not head:
-        return None
-    try:
-        status_code = int(head.split(b"\r\n", 1)[0].split(b" ")[1])
-    except (IndexError, ValueError):
-        return None
-    if status_code >= 400:
-        return None
     try:
         data = json.loads(resp_body.decode("utf-8", errors="replace"))
         return data if isinstance(data, dict) else None
@@ -446,11 +454,11 @@ class RelayServer:
             body: dict[str, Any] = {"mood": cmd["val"]}
             if "color" in cmd:
                 body["color"] = cmd["color"]
-            res = await self._grace_http(self.grace_ip, "POST", "/api/face", body, 1.5)
+            res = await self._grace_http(self.grace_ip, "POST", "/api/face", body, 3.0)
         elif op == "color":
-            res = await self._grace_http(self.grace_ip, "POST", "/api/face", {"color": cmd["hex"]}, 1.5)
+            res = await self._grace_http(self.grace_ip, "POST", "/api/face", {"color": cmd["hex"]}, 3.0)
         elif op == "say":
-            res = await self._grace_http(self.grace_ip, "POST", "/api/say", {"text": cmd["text"]}, 1.5)
+            res = await self._grace_http(self.grace_ip, "POST", "/api/say", {"text": cmd["text"]}, 3.0)
         ok = bool(res and res.get("ok"))
         if ok:
             self.grace_http_online = True
@@ -460,7 +468,7 @@ class RelayServer:
         host = _normalize_grace_host(raw_host)
         if not host:
             return {"ok": False, "error": "Enter Grace's IP address (e.g. 192.168.10.18)."}
-        st = await self._grace_http(host, "GET", "/api/status", None, 1.8)
+        st = await self._grace_http(host, "GET", "/api/status", None, 3.5)
         if not st or "node_a_mode" not in st:
             return {"ok": False, "error": f"Could not reach Grace at {host}. Make sure Grace is on the same Wi-Fi."}
 
@@ -475,9 +483,9 @@ class RelayServer:
             "POST",
             "/api/pair",
             {"relay_host": pc_ip, "relay_port": self._ws_port},
-            2.0,
+            3.5,
         )
-        perf = await self._grace_http(host, "GET", "/api/perf", None, 1.5)
+        perf = await self._grace_http(host, "GET", "/api/perf", None, 3.0)
         if perf and perf.get("t") == "perf":
             self._record_incoming_json(perf)
 
@@ -507,7 +515,7 @@ class RelayServer:
 
         async def _probe(host: str) -> str | None:
             async with sem:
-                st = await self._grace_http(host, "GET", "/api/status", None, 0.45)
+                st = await self._grace_http(host, "GET", "/api/status", None, 1.2)
                 if st and "ap_mode" in st and "node_a_mode" in st:
                     return str(st.get("ip") or host)
                 return None
@@ -521,7 +529,7 @@ class RelayServer:
     async def poll_grace_http_once(self) -> None:
         if self.active_websocket is not None or not self.grace_ip:
             return
-        perf = await self._grace_http(self.grace_ip, "GET", "/api/perf", None, 1.5)
+        perf = await self._grace_http(self.grace_ip, "GET", "/api/perf", None, 3.0)
         if perf and perf.get("t") == "perf":
             self._record_incoming_json(perf)
             self.grace_http_online = True

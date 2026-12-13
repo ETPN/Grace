@@ -42,6 +42,7 @@ from server import (  # noqa: E402
     LiveAudioChunk,
     LiveToolCall,
     RelayServer,
+    _default_grace_http,
 )
 from web_ui import start_web_dashboard  # noqa: E402
 from tools import (  # noqa: E402
@@ -979,3 +980,33 @@ async def test_grace_connect_pair_and_http_command_fallback(tmp_path: Path, monk
     assert status["connection_mode"] == "http"
     assert status["grace_ip"] == "192.168.10.18"
     assert status["perf"]["cpu_pct"] == 19
+
+
+@pytest.mark.asyncio
+async def test_default_grace_http_handles_split_tcp_packets() -> None:
+    payload = b'{"ap_mode":false,"ip":"127.0.0.1","node_a_mode":"ONLINE"}'
+
+    async def handle_conn(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        head = (
+            f"HTTP/1.1 200 OK\r\n"
+            f"Content-Type: application/json\r\n"
+            f"Content-Length: {len(payload)}\r\n"
+            f"Connection: close\r\n\r\n"
+        ).encode("ascii")
+        writer.write(head)
+        await writer.drain()
+        await asyncio.sleep(0.02)
+        writer.write(payload)
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+
+    srv = await asyncio.start_server(handle_conn, "127.0.0.1", 0)
+    port = srv.sockets[0].getsockname()[1]
+    try:
+        res = await _default_grace_http("127.0.0.1", "GET", "/api/status", None, 2.0, port=port)
+        assert res == {"ap_mode": False, "ip": "127.0.0.1", "node_a_mode": "ONLINE"}
+    finally:
+        srv.close()
+        await srv.wait_closed()

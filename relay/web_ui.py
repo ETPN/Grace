@@ -145,6 +145,23 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       </div>
     </header>
 
+    <section class="card">
+      <div class="between">
+        <h2>Connect to Grace</h2>
+        <span class="badge" id="conn-mode-badge">Not Connected</span>
+      </div>
+      <div class="row">
+        <input id="grace-ip" type="text" placeholder="Grace's IP (e.g. 192.168.10.18)" style="flex:1;min-width:170px" />
+        <button class="primary" onclick="connectGrace()">Connect &amp; Pair</button>
+        <button onclick="discoverGrace()">Auto-Find Grace</button>
+      </div>
+      <div class="between sub">
+        <span>This PC's IP (for Grace Setup): <strong id="pc-ip" style="color:var(--fg)">—</strong></span>
+        <button onclick="copyPcIp()" style="padding:4px 10px;font-size:12px">Copy PC IP</button>
+      </div>
+      <div class="msg" id="conn-msg"></div>
+    </section>
+
     <!-- GUIDED STEP-BY-STEP SETUP WIZARD -->
     <section id="wizard-view" class="card hidden">
       <div class="between">
@@ -346,23 +363,6 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 
     <!-- EVERYDAY HOME VIEW -->
     <div id="home-view" class="hidden" style="display:grid;gap:16px">
-      <section class="card">
-        <div class="between">
-          <h2>Connect to Grace</h2>
-          <span class="badge" id="conn-mode-badge">Not Connected</span>
-        </div>
-        <div class="row">
-          <input id="grace-ip" type="text" placeholder="Grace's IP (e.g. 192.168.10.18)" style="flex:1;min-width:170px" />
-          <button class="primary" onclick="connectGrace()">Connect &amp; Pair</button>
-          <button onclick="discoverGrace()">Auto-Find Grace</button>
-        </div>
-        <div class="between sub">
-          <span>This PC's IP (for Grace Setup): <strong id="pc-ip" style="color:var(--fg)">—</strong></span>
-          <button onclick="copyPcIp()" style="padding:4px 10px;font-size:12px">Copy PC IP</button>
-        </div>
-        <div class="msg" id="conn-msg"></div>
-      </section>
-
       <section class="card">
         <div class="between">
           <h2>Mood &amp; Eyes</h2>
