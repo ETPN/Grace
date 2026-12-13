@@ -11,12 +11,12 @@ Dual ESP32-S3 N16R8 Vector-style desktop robot with LVGL procedural eyes, hardwa
 | **Eyes Display** *(single round screen)* | Teyleten Robot 1.28" 240x240 Round IPS TFT (`GC9A01`, 3-pack) | https://www.amazon.com/dp/B0B7TFRNN1 |
 | **Sensors & Feedback Kit** | Lonely Binary 46-Sensor TinkerBlock Kit (`TK57`, `TK43`, `TK37`, `TK30`, etc.) | https://www.amazon.com/dp/B0GF212QHL · [Kit Docs](https://lonelybinary.com/en-us/products/esp32-s3-stem-learning-kit-46-sensor-modules) |
 | **I2S Microphone** | EC Buying `INMP441` MEMS I2S Mic (5-pack) | — |
-| **I2S Amp + Speaker** | NULLLAB `NS4168` I2S Amp + 3W Speaker Kit (2-pack, MAX98357A-compatible) | — |
+| **I2S Amp + Speaker** | NULLLAB `NS4168` I2S Amp + 3W Speaker Kit (2-pack, MAX98357A-compatible) | https://www.amazon.com/dp/B0GV7S7V77 |
 | **Emotion Backpack** | DIYmall `8x WS2812B` RGB LED Stick (10-pack, `GPIO 19`) | — |
-| **Cliff / Obstacle Sensors** | EC Buying `LM393` IR Obstacle Avoidance Modules (20-pack, 3.3V digital) | — |
+| **Cliff / Obstacle Sensors** | EC Buying `LM393` IR Obstacle Avoidance Modules (20-pack, 3.3V digital) | https://www.amazon.com/dp/B0CWKWWKYL |
 | **IMU (6-Axis)** | AELYSRC `MPU-6050` GY-521 (3-pack, I2C `0x68`) | — |
-| **Drivetrain** *(Phase 2)* | WWZMDiB `TB6612FNG` Dual Driver (4-pack) + Gebildet Yellow TT Motors & 65mm Wheels (4-pack) | — |
-| **Power System** | MakerFocus 3.7V 3000mAh LiPo (4-pack) + Teyleten USB-C 5V 2A Charge/Boost (10-pack, keep at `4.2V`) + ProCircFix `4.5-24V -> 3.3V` 1.8A Buck (5-pack) | — |
+| **Drivetrain** *(Phase 2)* | WWZMDiB `TB6612FNG` Dual Driver (4-pack) + Gebildet Yellow TT Motors & 65mm Wheels (4-pack) | [TB6612FNG](https://www.amazon.com/dp/B0F43L7LLD) · [TT Motors](https://www.amazon.com/dp/B08D39MFN1) |
+| **Power System** | MakerFocus 3.7V 3000mAh LiPo (4-pack) + Teyleten USB-C 5V 2A Charge/Boost (10-pack, keep at `4.2V`) + ProCircFix `4.5-24V -> 3.3V` 1.8A Buck (5-pack) | [LiPo 4-pack](https://www.amazon.com/dp/B08T6GT7DV) |
 
 ## Architecture
 
