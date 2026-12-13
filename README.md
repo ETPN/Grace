@@ -1,6 +1,6 @@
 # WannaBeVector
 
-Dual ESP32-S3 N16R8 Vector-style desktop robot with LVGL procedural eyes, hardware cliff/pickup reflexes, OV2640 vision, I2S audio, and a Python Gemini Live API WebSocket relay.
+Dual ESP32-S3 N16R8 Vector-style desktop robot with LVGL procedural eyes, hardware cliff/pickup reflexes, OV2640 vision, I2S audio, and a pluggable multi-provider AI WebSocket relay.
 
 ## Architecture
 
@@ -14,8 +14,14 @@ Dual ESP32-S3 N16R8 Vector-style desktop robot with LVGL procedural eyes, hardwa
   - `MAX98357A` I2S1 amp (24 kHz mono <- WS `0x01`)
   - `OV2640` DVP camera (320x240 JPEG @ 1 FPS -> WS `0x02`)
   - WebSocket client + 1 Mbps NDJSON UART1 bridge to Node A
-- **`relay/` (LAN Python Bridge):**
-  - `websockets` + `google-genai` Gemini Live API session with tool calling (`set_expression`, `move_treads`, `move_head_and_lift`) and a `fallback_local_llm()` hook.
+- **`relay/` (LAN Python Bridge — Any AI API):**
+  - Pluggable `AIProvider` registry (`relay/providers/`) supporting:
+    - `gemini_live`: Google Gemini Live API (native audio + vision + tools)
+    - `openai_realtime`: OpenAI Realtime WebSocket API (native audio + tools)
+    - `openai_compat`: Any OpenAI-compatible Chat Completions API (OpenAI, OpenRouter, Groq, DeepSeek, Ollama, LM Studio, vLLM)
+    - `anthropic`: Anthropic Claude Messages API
+    - Custom adapters via `register_provider(name, factory)`
+  - Translates tool calls (`set_expression`, `move_treads`, `move_head_and_lift`) into clamped Node A NDJSON commands, plus `fallback_local_llm()` when offline.
 - **`protocol/schema.json`:** Single source of truth for NDJSON commands/events and binary WebSocket framing.
 
 ## Pinout Summary (ESP32-S3 N16R8)
@@ -54,8 +60,8 @@ Both boards avoid `0, 3, 19, 20, 26-37, 43, 44, 45, 46, 48`.
 
 ## Setup, Build & Test
 
-### 1. Secrets (never commit!)
-- Copy `relay/.env.example` to `relay/.env` and set `GEMINI_API_KEY`.
+### 1. Secrets & AI Provider (never commit!)
+- Copy `relay/.env.example` to `relay/.env`, pick `AI_PROVIDER` (`gemini_live`, `openai_realtime`, `openai_compat`, `anthropic`, or `offline`), and set your API key / `AI_BASE_URL`.
 - Copy `firmware/node_b_comms/src/secrets.h.example` to `firmware/node_b_comms/src/secrets.h` and set your Wi-Fi SSID, password, and relay IP.
 
 ### 2. Build Firmware
@@ -66,6 +72,6 @@ Both boards avoid `0, 3, 19, 20, 26-37, 43, 44, 45, 46, 48`.
 
 ### 3. Run Relay Tests & Server
 ```powershell
-.\.venv\Scripts\pytest.exe relay\tests\test_relay.py -v
+.\.venv\Scripts\pytest.exe -c relay\pytest.ini relay\tests\test_relay.py -v
 .\.venv\Scripts\python.exe relay\server.py
 ```

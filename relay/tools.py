@@ -1,7 +1,8 @@
-"""Gemini Live tool declarations and Node A NDJSON command translator."""
+"""Multi-provider tool declarations and Node A NDJSON command translator."""
 
 from __future__ import annotations
 
+import copy
 from typing import Any, Callable
 
 ALLOWED_MOODS = frozenset(
@@ -30,63 +31,123 @@ LIFT_MAX = 90
 EMOTE_MS_MIN = 500
 EMOTE_MS_MAX = 5000
 
-ROBOT_TOOLS: list[dict[str, Any]] = [
+CANONICAL_TOOLS: list[dict[str, Any]] = [
     {
-        "function_declarations": [
-            {
-                "name": "set_expression",
-                "description": "Change the robot's animated IPS eyes to match its mood.",
-                "parameters": {
-                    "type": "OBJECT",
-                    "properties": {
-                        "mood": {
-                            "type": "STRING",
-                            "enum": TOOL_MOODS,
-                        },
-                        "duration_ms": {
-                            "type": "INTEGER",
-                            "description": "Duration in ms (500-5000).",
-                        },
-                    },
-                    "required": ["mood"],
+        "name": "set_expression",
+        "description": "Change the robot's animated IPS eyes to match its mood.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "mood": {
+                    "type": "string",
+                    "enum": list(TOOL_MOODS),
+                },
+                "duration_ms": {
+                    "type": "integer",
+                    "description": "Duration in ms (500-5000).",
                 },
             },
-            {
-                "name": "move_treads",
-                "description": "Drive or spin the robot using tank treads.",
-                "parameters": {
-                    "type": "OBJECT",
-                    "properties": {
-                        "left": {"type": "INTEGER", "description": "-255 to 255"},
-                        "right": {"type": "INTEGER", "description": "-255 to 255"},
-                        "duration_ms": {
-                            "type": "INTEGER",
-                            "description": "100 to 2000 ms",
-                        },
-                    },
-                    "required": ["left", "right", "duration_ms"],
+            "required": ["mood"],
+        },
+    },
+    {
+        "name": "move_treads",
+        "description": "Drive or spin the robot using tank treads.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "left": {"type": "integer", "description": "-255 to 255"},
+                "right": {"type": "integer", "description": "-255 to 255"},
+                "duration_ms": {
+                    "type": "integer",
+                    "description": "100 to 2000 ms",
                 },
             },
-            {
-                "name": "move_head_and_lift",
-                "description": "Tilt the robot's head or raise/lower its forklift arm.",
-                "parameters": {
-                    "type": "OBJECT",
-                    "properties": {
-                        "head_deg": {
-                            "type": "INTEGER",
-                            "description": "-20 (down) to 45 (up)",
-                        },
-                        "lift_deg": {
-                            "type": "INTEGER",
-                            "description": "0 (down) to 90 (up)",
-                        },
-                    },
+            "required": ["left", "right", "duration_ms"],
+        },
+    },
+    {
+        "name": "move_head_and_lift",
+        "description": "Tilt the robot's head or raise/lower its forklift arm.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "head_deg": {
+                    "type": "integer",
+                    "description": "-20 (down) to 45 (up)",
+                },
+                "lift_deg": {
+                    "type": "integer",
+                    "description": "0 (down) to 90 (up)",
                 },
             },
-        ]
-    }
+        },
+    },
 ]
+
+
+def _uppercase_schema_types(node: Any) -> Any:
+    if isinstance(node, dict):
+        out = {}
+        for k, v in node.items():
+            if k == "type" and isinstance(v, str):
+                out[k] = v.upper()
+            else:
+                out[k] = _uppercase_schema_types(v)
+        return out
+    if isinstance(node, list):
+        return [_uppercase_schema_types(item) for item in node]
+    return node
+
+
+ROBOT_TOOLS: list[dict[str, Any]] = [
+    {"function_declarations": _uppercase_schema_types(CANONICAL_TOOLS)}
+]
+
+
+def get_gemini_tools() -> list[dict[str, Any]]:
+    """Return tool declarations formatted for Google Gemini Live API."""
+    return copy.deepcopy(ROBOT_TOOLS)
+
+
+def get_openai_tools() -> list[dict[str, Any]]:
+    """Return tool declarations formatted for OpenAI-compatible Chat Completions."""
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": tool["name"],
+                "description": tool["description"],
+                "parameters": copy.deepcopy(tool["parameters"]),
+            },
+        }
+        for tool in CANONICAL_TOOLS
+    ]
+
+
+def get_openai_realtime_tools() -> list[dict[str, Any]]:
+    """Return tool declarations formatted for the OpenAI Realtime API."""
+    return [
+        {
+            "type": "function",
+            "name": tool["name"],
+            "description": tool["description"],
+            "parameters": copy.deepcopy(tool["parameters"]),
+        }
+        for tool in CANONICAL_TOOLS
+    ]
+
+
+def get_anthropic_tools() -> list[dict[str, Any]]:
+    """Return tool declarations formatted for the Anthropic Messages API."""
+    return [
+        {
+            "name": tool["name"],
+            "description": tool["description"],
+            "input_schema": copy.deepcopy(tool["parameters"]),
+        }
+        for tool in CANONICAL_TOOLS
+    ]
 
 
 def _clamp(value: int, low: int, high: int) -> int:
@@ -98,7 +159,7 @@ def translate_tool_call(
     args: dict[str, Any],
     next_seq: Callable[[], int],
 ) -> list[dict[str, Any]]:
-    """Translate a Gemini Live tool call into clamped Node A NDJSON command dicts."""
+    """Translate any AI tool call into clamped Node A NDJSON command dicts."""
     if name == "set_expression":
         mood = str(args.get("mood", "neutral")).lower()
         if mood not in ALLOWED_MOODS:

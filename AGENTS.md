@@ -3,7 +3,7 @@
 ## Architecture
 - **Node A (`firmware/node_a_body`)**: ESP32-S3 N16R8. Real-time reflexes, LVGL 60 FPS eyes (`ST7789`), `TB6612FNG` treads, head/lift servos, `VL53L0X` ToF, `MPU6050` IMU, 4x IR cliff sensors, capacitive touch, battery ADC. **Wi-Fi MUST remain disabled.**
 - **Node B (`firmware/node_b_comms`)**: ESP32-S3 N16R8. Wi-Fi client, `INMP441` I2S0 mic (16 kHz), `MAX98357A` I2S1 amp (24 kHz), `OV2640` camera, WebSocket client to LAN relay, UART1 bridge to Node A.
-- **Relay (`relay/`)**: Python `asyncio` WebSocket server bridging Node B binary audio/JPEG + JSON events to the **Gemini Live API** (`google-genai` SDK) with tool calling and an offline fallback hook (`fallback_local_llm()`).
+- **Relay (`relay/`)**: Python `asyncio` WebSocket server bridging Node B binary audio/JPEG + JSON events to any pluggable AI backend (`relay/providers/`: Gemini Live, OpenAI Realtime, any OpenAI-compatible HTTP API such as OpenAI/OpenRouter/Groq/DeepSeek/Ollama/LM Studio, Anthropic Claude, or custom `register_provider()` adapters) with tool calling and an offline fallback hook (`fallback_local_llm()`).
 
 ## Hard Hardware Invariants (NEVER VIOLATE)
 1. **Forbidden GPIOs on both ESP32-S3 N16R8 boards:** `0, 3, 19, 20, 26-37, 43, 44, 45, 46, 48`. (GPIO 33-37 are Octal PSRAM; 0/3/45/46 are strapping; 19/20 are native USB; 43/44 are UART0; 48 is onboard RGB LED).
