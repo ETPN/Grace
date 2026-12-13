@@ -96,10 +96,22 @@ label{display:grid;gap:4px;font-size:12px;color:var(--m)}
       <label>Relay WebSocket Port <input id="rport" type="number" value="8765"/></label>
     </div>
     <div id="direct-box" style="display:grid;gap:8px">
-      <label>API Base URL (OpenAI / OpenRouter / Groq / DeepSeek)
-        <input id="aurl" placeholder="https://api.openai.com/v1"/>
+      <label>AI Provider
+        <select id="aprov" onchange="pickProv()">
+          <option value="gemini">Google Gemini (Default)</option>
+          <option value="openai">OpenAI</option>
+          <option value="anthropic">Anthropic Claude</option>
+          <option value="openrouter">OpenRouter</option>
+          <option value="groq">Groq</option>
+          <option value="deepseek">DeepSeek</option>
+          <option value="xai">xAI (Grok)</option>
+          <option value="custom">Custom OpenAI-Compatible</option>
+        </select>
       </label>
-      <label>Model <input id="amod" placeholder="gpt-4o-mini"/></label>
+      <label>API Base URL
+        <input id="aurl" placeholder="https://generativelanguage.googleapis.com/v1beta/openai"/>
+      </label>
+      <label>Model <input id="amod" placeholder="gemini-2.5-flash"/></label>
       <label>API Key <span id="aktag" style="color:var(--ok)"></span>
         <input id="akey" type="password" placeholder="Leave blank to keep saved key"/>
       </label>
@@ -123,6 +135,19 @@ label{display:grid;gap:4px;font-size:12px;color:var(--m)}
 const M=["neutral","happy","curious","listening","speaking","sleepy","startled","angry"];
 const mb=document.getElementById("moods");
 M.forEach(m=>{const b=document.createElement("button");b.textContent=m;b.onclick=()=>face(m,null);mb.appendChild(b);});
+const PRESETS={
+  gemini:["https://generativelanguage.googleapis.com/v1beta/openai","gemini-2.5-flash"],
+  openai:["https://api.openai.com/v1","gpt-4o-mini"],
+  anthropic:["https://api.anthropic.com","claude-sonnet-4-20250514"],
+  openrouter:["https://openrouter.ai/api/v1","google/gemini-2.5-flash"],
+  groq:["https://api.groq.com/openai/v1","llama-3.3-70b-versatile"],
+  deepseek:["https://api.deepseek.com/v1","deepseek-chat"],
+  xai:["https://api.x.ai/v1","grok-3-mini"]
+};
+function pickProv(){
+  const p=document.getElementById("aprov").value;
+  if(PRESETS[p]){document.getElementById("aurl").value=PRESETS[p][0];document.getElementById("amod").value=PRESETS[p][1];}
+}
 function toggleMode(){
   const d=document.getElementById("mode").value==="direct";
   document.getElementById("direct-box").style.display=d?"grid":"none";
@@ -152,8 +177,9 @@ async function loadCfg(){
   document.getElementById("mode").value=c.conn_mode||"relay";
   document.getElementById("rhost").value=c.relay_host||"";
   document.getElementById("rport").value=c.relay_port||8765;
-  document.getElementById("aurl").value=c.ai_base_url||"https://api.openai.com/v1";
-  document.getElementById("amod").value=c.ai_model||"gpt-4o-mini";
+  document.getElementById("aprov").value=c.ai_provider||"gemini";
+  document.getElementById("aurl").value=c.ai_base_url||"https://generativelanguage.googleapis.com/v1beta/openai";
+  document.getElementById("amod").value=c.ai_model||"gemini-2.5-flash";
   document.getElementById("aktag").textContent=c.api_key_set?"(saved)":"";
   if(c.eye_color)document.getElementById("cp").value=c.eye_color;
   toggleMode();
@@ -164,6 +190,7 @@ async function saveCfg(){
     conn_mode:document.getElementById("mode").value,
     relay_host:document.getElementById("rhost").value.trim(),
     relay_port:Number(document.getElementById("rport").value||8765),
+    ai_provider:document.getElementById("aprov").value,
     ai_base_url:document.getElementById("aurl").value.trim(),
     ai_model:document.getElementById("amod").value.trim(),
     eye_color:document.getElementById("cp").value
@@ -198,10 +225,10 @@ void load_config_from_nvs() {
     cfg.conn_mode   = prefs.getString("mode", "relay");
     cfg.relay_host  = prefs.getString("rhost", RELAY_HOST);
     cfg.relay_port  = prefs.getUShort("rport", RELAY_PORT);
-    cfg.ai_provider = prefs.getString("aprov", "openai_compat");
+    cfg.ai_provider = prefs.getString("aprov", "gemini");
     cfg.ai_api_key  = prefs.getString("akey", "");
-    cfg.ai_base_url = prefs.getString("aurl", "https://api.openai.com/v1");
-    cfg.ai_model    = prefs.getString("amod", "gpt-4o-mini");
+    cfg.ai_base_url = prefs.getString("aurl", "https://generativelanguage.googleapis.com/v1beta/openai");
+    cfg.ai_model    = prefs.getString("amod", "gemini-2.5-flash");
     cfg.eye_color   = prefs.getString("color", "#00E5FF");
     prefs.end();
 
@@ -339,6 +366,7 @@ void handle_save() {
     if (!doc["conn_mode"].isNull())  cfg.conn_mode   = doc["conn_mode"].as<String>();
     if (!doc["relay_host"].isNull()) cfg.relay_host  = doc["relay_host"].as<String>();
     if (!doc["relay_port"].isNull()) cfg.relay_port  = doc["relay_port"].as<uint16_t>();
+    if (!doc["ai_provider"].isNull())cfg.ai_provider = doc["ai_provider"].as<String>();
     if (!doc["ai_base_url"].isNull())cfg.ai_base_url = doc["ai_base_url"].as<String>();
     if (!doc["ai_model"].isNull())   cfg.ai_model    = doc["ai_model"].as<String>();
     if (!doc["ai_api_key"].isNull() && strlen(doc["ai_api_key"] | "") > 0) cfg.ai_api_key = doc["ai_api_key"].as<String>();

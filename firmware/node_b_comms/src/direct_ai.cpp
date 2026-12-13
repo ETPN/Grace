@@ -47,32 +47,66 @@ void dispatch_tool_call(const char* name, JsonObject args) {
     uart_send_json_line(buf, n);
 }
 
-} // namespace
+String post_anthropic(const DeviceConfig& cfg, const char* prompt) {
+    String url = cfg.ai_base_url;
+    if (url.endsWith("/")) url.remove(url.length() - 1);
+    url += "/v1/messages";
 
-void direct_ai_init() {
-    if (setup_portal_sta_connected() && setup_portal_config().conn_mode == "direct") {
-        uart_send_net_status(true);
-        last_direct_hb_ms = millis();
+    JsonDocument req;
+    req["model"] = cfg.ai_model;
+    req["max_tokens"] = 256;
+    req["system"] = "You are Vector, a cute desktop robot. Use set_expression to react.";
+
+    JsonArray msgs = req["messages"].to<JsonArray>();
+    JsonObject usr = msgs.add<JsonObject>();
+    usr["role"] = "user";
+    usr["content"] = prompt;
+
+    JsonArray tools = req["tools"].to<JsonArray>();
+    JsonObject t1 = tools.add<JsonObject>();
+    t1["name"] = "set_expression";
+    t1["description"] = "Set robot eye mood and optional hex color.";
+    t1["input_schema"]["type"] = "object";
+    t1["input_schema"]["properties"]["mood"]["type"] = "string";
+    t1["input_schema"]["properties"]["color"]["type"] = "string";
+
+    String body;
+    serializeJson(req, body);
+
+    WiFiClientSecure client;
+    client.setInsecure();
+    HTTPClient http;
+    if (!http.begin(client, url)) {
+        return "HTTP connect failed";
     }
+    http.addHeader("Content-Type", "application/json");
+    http.addHeader("x-api-key", cfg.ai_api_key);
+    http.addHeader("anthropic-version", "2023-06-01");
+    int code = http.POST(body);
+    if (code <= 0) {
+        http.end();
+        return "Request failed";
+    }
+    String resp = http.getString();
+    http.end();
+
+    JsonDocument res;
+    if (deserializeJson(res, resp)) {
+        return "Invalid Anthropic response";
+    }
+    String reply = "OK";
+    for (JsonObject blk : res["content"].as<JsonArray>()) {
+        const char* btype = blk["type"] | "";
+        if (strcmp(btype, "tool_use") == 0) {
+            dispatch_tool_call(blk["name"] | "", blk["input"].as<JsonObject>());
+        } else if (strcmp(btype, "text") == 0) {
+            reply = blk["text"] | "OK";
+        }
+    }
+    return reply;
 }
 
-void direct_ai_loop() {
-    if (!setup_portal_sta_connected() || setup_portal_config().conn_mode != "direct") {
-        return;
-    }
-    uint32_t now = millis();
-    if (now - last_direct_hb_ms >= 2000) {
-        last_direct_hb_ms = now;
-        uart_send_net_status(true);
-    }
-}
-
-String direct_ai_prompt(const char* prompt) {
-    const DeviceConfig& cfg = setup_portal_config();
-    if (cfg.ai_api_key.isEmpty()) {
-        return "API key not set in setup portal.";
-    }
-
+String post_openai_compat(const DeviceConfig& cfg, const char* prompt) {
     String url = cfg.ai_base_url;
     if (url.endsWith("/")) url.remove(url.length() - 1);
     url += "/chat/completions";
@@ -127,6 +161,37 @@ String direct_ai_prompt(const char* prompt) {
     }
     const char* txt = msg["content"] | "OK";
     return String(txt);
+}
+
+} // namespace
+
+void direct_ai_init() {
+    if (setup_portal_sta_connected() && setup_portal_config().conn_mode == "direct") {
+        uart_send_net_status(true);
+        last_direct_hb_ms = millis();
+    }
+}
+
+void direct_ai_loop() {
+    if (!setup_portal_sta_connected() || setup_portal_config().conn_mode != "direct") {
+        return;
+    }
+    uint32_t now = millis();
+    if (now - last_direct_hb_ms >= 2000) {
+        last_direct_hb_ms = now;
+        uart_send_net_status(true);
+    }
+}
+
+String direct_ai_prompt(const char* prompt) {
+    const DeviceConfig& cfg = setup_portal_config();
+    if (cfg.ai_api_key.isEmpty()) {
+        return "API key not set in setup portal.";
+    }
+    if (cfg.ai_provider == "anthropic") {
+        return post_anthropic(cfg, prompt);
+    }
+    return post_openai_compat(cfg, prompt);
 }
 
 void direct_ai_handle_event(const char* evt_json) {
