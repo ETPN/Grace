@@ -4,11 +4,10 @@
 // Forbidden GPIOs: 0, 3, 19, 20, 26-37, 43, 44, 45, 46, 48
 
 constexpr bool is_allowed_gpio(int pin) {
-    if (pin < 0) return false;
-    if (pin == 0 || pin == 3 || pin == 19 || pin == 20) return false;
-    if (pin >= 26 && pin <= 37) return false;
-    if (pin == 43 || pin == 44 || pin == 45 || pin == 46 || pin == 48) return false;
-    return pin <= 48;
+    return pin >= 0 && pin <= 48 &&
+           pin != 0 && pin != 3 && pin != 19 && pin != 20 &&
+           !(pin >= 26 && pin <= 37) &&
+           pin != 43 && pin != 44 && pin != 45 && pin != 46 && pin != 48;
 }
 
 // Camera (OV2640 DVP — Freenove ESP32-S3-CAM compatible)

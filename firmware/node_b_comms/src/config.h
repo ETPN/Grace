@@ -1,5 +1,7 @@
 #pragma once
 
+#include <stdint.h>
+
 #if __has_include("secrets.h")
 #include "secrets.h"
 #else
