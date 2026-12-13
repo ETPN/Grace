@@ -6,6 +6,7 @@
 #include "grace_cron.h"
 #include "grace_memory.h"
 #include "grace_power.h"
+#include "grace_voice.h"
 #include "sys_perf.h"
 
 #include <WiFi.h>
@@ -330,6 +331,14 @@ summary{cursor:pointer;font-size:12px;color:var(--m)}
           <input id="dclk-cb" type="checkbox" onchange="setDeskClk(this.checked)"/>
           Show Desk Clock / Glance when idle
         </label>
+        <div class="sub" style="font-weight:600;margin-top:4px">Hybrid Voice (Companion + Standalone)</div>
+        <div id="vox-status" class="sub">Voice: loading...</div>
+        <div class="r" style="gap:6px">
+          <button class="p" onclick="tapToTalk()">Tap to Talk</button>
+          <label class="sub" style="display:flex;align-items:center;gap:4px;cursor:pointer"><input id="vox-hyb" type="checkbox" onchange="saveVoiceCfg()"/> Hybrid Fallback</label>
+          <label class="sub" style="display:flex;align-items:center;gap:4px;cursor:pointer"><input id="vox-tts" type="checkbox" onchange="saveVoiceCfg()"/> Speak (TTS)</label>
+          <label class="sub" style="display:flex;align-items:center;gap:4px;cursor:pointer"><input id="vox-vad" type="checkbox" onchange="saveVoiceCfg()"/> Hands-Free VAD</label>
+        </div>
         <div class="sub" style="font-weight:600;margin-top:4px">Backup &amp; Restore (Memories &amp; Schedules)</div>
         <div class="r" style="gap:6px">
           <button class="btn-sec" onclick="downloadBackup()">Download Backup (.json)</button>
@@ -765,14 +774,35 @@ async function delCron(id){
 }
 async function loadDisplay(){
   try{
-    const d=await (await fetch("/api/display")).json();
+    const [d,v]=await Promise.all([(await fetch("/api/display")).json(),(await fetch("/api/voice")).json()]);
     ["slow","normal","fast"].forEach(s=>{
       const b=document.getElementById("spd-"+s);
       if(b)b.className=(d.reading_speed===s)?"p":"";
     });
     const cb=document.getElementById("dclk-cb");
     if(cb)cb.checked=!!d.desk_clock;
+    const vs=document.getElementById("vox-status");
+    if(vs)vs.textContent=`Mode: ${v.active_mode} | Hardware Audio: ${v.audio_hw?"Ready":"Not Wired"} | State: ${v.state}`;
+    const vh=document.getElementById("vox-hyb"),vt=document.getElementById("vox-tts"),vv=document.getElementById("vox-vad");
+    if(vh)vh.checked=!!v.hybrid_enabled;
+    if(vt)vt.checked=!!v.tts_enabled;
+    if(vv)vv.checked=!!v.vad_enabled;
   }catch(e){}
+}
+async function tapToTalk(){
+  const r=await fetch("/api/voice",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"listen"})});
+  const d=await r.json();
+  const vs=document.getElementById("vox-status");
+  if(vs&&!d.ok)vs.textContent="Tap to Talk requires I2S mic/amp + Wi-Fi + API key.";
+  else loadDisplay();
+}
+async function saveVoiceCfg(){
+  await fetch("/api/voice",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
+    hybrid_enabled:!!document.getElementById("vox-hyb").checked,
+    tts_enabled:!!document.getElementById("vox-tts").checked,
+    vad_enabled:!!document.getElementById("vox-vad").checked
+  })});
+  loadDisplay();
 }
 async function setReadSpd(reading_speed){
   await fetch("/api/display",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({reading_speed})});
@@ -1025,6 +1055,38 @@ void handle_post_display() {
     server.send(ok ? 200 : 400, "application/json", out);
 }
 
+void handle_get_voice() {
+    send_cors();
+    server.send(200, "application/json", grace_voice_status_json());
+}
+
+void handle_post_voice() {
+    send_cors();
+    JsonDocument doc;
+    if (deserializeJson(doc, server.arg("plain")) != DeserializationError::Ok) {
+        server.send(400, "application/json", "{\"error\":\"bad json\"}");
+        return;
+    }
+    bool ok = true;
+    String action = doc["action"] | "";
+    if (action == "listen") {
+        ok = grace_voice_trigger_listen();
+    } else {
+        JsonDocument cur;
+        deserializeJson(cur, grace_voice_status_json());
+        bool hyb = doc["hybrid_enabled"].isNull() ? (cur["hybrid_enabled"] | true) : doc["hybrid_enabled"].as<bool>();
+        bool tts = doc["tts_enabled"].isNull() ? (cur["tts_enabled"] | true) : doc["tts_enabled"].as<bool>();
+        bool vad = doc["vad_enabled"].isNull() ? (cur["vad_enabled"] | false) : doc["vad_enabled"].as<bool>();
+        grace_voice_set_config(hyb, tts, vad);
+    }
+    JsonDocument res;
+    res["ok"] = ok;
+    res["voice"] = serialized(grace_voice_status_json());
+    String out;
+    serializeJson(res, out);
+    server.send(200, "application/json", out);
+}
+
 void handle_get_backup() {
     send_cors();
     JsonDocument doc;
@@ -1192,8 +1254,8 @@ void handle_chat() {
         server.send(400, "application/json", "{\"error\":\"Missing prompt\"}");
         return;
     }
-    if (cfg.conn_mode != "direct" || !sta_connected) {
-        server.send(400, "application/json", "{\"error\":\"Switch to Standalone Direct-Cloud mode on Wi-Fi first\"}");
+    if (!sta_connected || cfg.ai_api_key.isEmpty()) {
+        server.send(400, "application/json", "{\"error\":\"Connect to Wi-Fi and add an AI API key first\"}");
         return;
     }
     String reply = direct_ai_prompt(doc["prompt"].as<const char*>());
@@ -1376,6 +1438,9 @@ void setup_portal_init() {
     server.on("/api/display", HTTP_GET, handle_get_display);
     server.on("/api/display", HTTP_POST, handle_post_display);
     server.on("/api/display", HTTP_OPTIONS, handle_options);
+    server.on("/api/voice", HTTP_GET, handle_get_voice);
+    server.on("/api/voice", HTTP_POST, handle_post_voice);
+    server.on("/api/voice", HTTP_OPTIONS, handle_options);
     server.on("/api/backup", HTTP_GET, handle_get_backup);
     server.on("/api/backup", HTTP_POST, handle_post_backup);
     server.on("/api/backup", HTTP_OPTIONS, handle_options);

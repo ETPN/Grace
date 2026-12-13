@@ -34,7 +34,7 @@ Single-ESP32-S3 All-in-One (or optional Dual-ESP32) desktop robot named in honor
   - 4x active-LOW IR cliff sensors, `VL53L0X` ToF, `MPU6050` IMU, capacitive touch, battery ADC
   - Dedicated `task_safety` FreeRTOS reflex task + offline desk-pet behavior tree
 - **`firmware/node_b_comms/` (Node B — Comms, Audio, Vision & Setup Portal, Wi-Fi ON):**
-  - **First-Boot Captive Wi-Fi Portal (`Grace-Setup` @ `192.168.4.1`) & `http://grace.local`:** Scans 2.4 GHz Wi-Fi networks, saves credentials & settings to NVS flash, provides an offline/online **Eyes & Color Studio**, and switches between **Standalone Direct-Cloud** (no PC required) and **Optional LAN Relay**.
+  - **First-Boot Captive Wi-Fi Portal (`Grace-Setup` @ `192.168.4.1`) & `http://grace.local`:** Scans 2.4 GHz Wi-Fi networks, saves credentials & settings to NVS flash, provides an offline/online **Eyes & Color Studio**, and switches between **Standalone Direct-Cloud** (no PC required) and **Optional LAN Relay** with **Automatic Hybrid Voice Fallback** (PC Companion live voice when connected; tap `TK43` head sensor or `/api/voice` for PSRAM voice + Direct-Cloud tools + I2S TTS when PC is off).
   - `INMP441` I2S0 mic (16 kHz mono -> WS `0x01`)
   - `NS4168` / `MAX98357A` I2S1 amp (24 kHz mono <- WS `0x01`)
   - `OV2640` DVP camera (320x240 JPEG @ 1 FPS -> WS `0x02`)

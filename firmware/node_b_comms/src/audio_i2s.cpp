@@ -3,10 +3,36 @@
 #include "config.h"
 
 #include <driver/i2s.h>
+#include <math.h>
 
 namespace {
 
 int32_t mic_raw_buf[MIC_CHUNK_SAMPLES];
+bool i2s_ready = false;
+
+void play_tone_ms(float freq_hz, uint32_t ms) {
+    constexpr size_t CHUNK = 240;
+    int16_t buf[CHUNK];
+    const uint32_t total_samples = (AMP_SAMPLE_RATE * ms) / 1000U;
+    const float phase_step = (2.0f * 3.14159265f * freq_hz) / static_cast<float>(AMP_SAMPLE_RATE);
+    float phase = 0.0f;
+    uint32_t done = 0;
+    while (done < total_samples) {
+        size_t n = total_samples - done;
+        if (n > CHUNK) n = CHUNK;
+        for (size_t i = 0; i < n; ++i) {
+            float env = 1.0f;
+            uint32_t idx = done + static_cast<uint32_t>(i);
+            if (idx < 120U) env = static_cast<float>(idx) / 120.0f;
+            else if (total_samples - idx < 120U) env = static_cast<float>(total_samples - idx) / 120.0f;
+            buf[i] = static_cast<int16_t>(sinf(phase) * 4800.0f * env);
+            phase += phase_step;
+            if (phase >= 6.2831853f) phase -= 6.2831853f;
+        }
+        audio_write_speaker(reinterpret_cast<const uint8_t*>(buf), n * sizeof(int16_t));
+        done += static_cast<uint32_t>(n);
+    }
+}
 
 } // namespace
 
@@ -62,7 +88,12 @@ bool audio_i2s_init() {
         return false;
     }
 
+    i2s_ready = true;
     return true;
+}
+
+bool audio_i2s_is_ready() {
+    return i2s_ready;
 }
 
 size_t audio_read_mic_20ms(int16_t* out_320) {
@@ -93,4 +124,15 @@ size_t audio_write_speaker(const uint8_t* pcm, size_t len) {
     size_t bytes_written = 0;
     i2s_write(I2S_NUM_1, pcm, len, &bytes_written, pdMS_TO_TICKS(50));
     return bytes_written;
+}
+
+void audio_play_chime(bool ascending) {
+    if (!i2s_ready) return;
+    if (ascending) {
+        play_tone_ms(660.0f, 45);
+        play_tone_ms(880.0f, 55);
+    } else {
+        play_tone_ms(580.0f, 45);
+        play_tone_ms(440.0f, 55);
+    }
 }

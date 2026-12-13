@@ -1,14 +1,17 @@
 #include "direct_ai.h"
 #include "grace_cron.h"
 #include "grace_memory.h"
+#include "grace_voice.h"
 #include "setup_portal.h"
 #include "sys_perf.h"
 #include "uart_bridge.h"
+#include "ws_client.h"
 
 #include <ArduinoJson.h>
 #include <HTTPClient.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <mbedtls/base64.h>
 
 namespace {
 
@@ -268,27 +271,13 @@ bool https_post_json(const String& url, const char* auth_header_name, const Stri
     return out_code >= 200 && out_code < 300;
 }
 
-String post_openai_compat(const DeviceConfig& cfg, const String& user_prompt) {
+String run_openai_compat_doc(const DeviceConfig& cfg, JsonDocument& req_doc) {
     String base = cfg.ai_base_url;
     while (base.endsWith("/")) base.remove(base.length() - 1);
     String url = base + "/chat/completions";
     String auth = "Bearer " + cfg.ai_api_key;
 
-    JsonDocument req_doc;
-    req_doc["model"] = cfg.ai_model;
-    req_doc["max_tokens"] = 1024;
-
-    JsonArray messages = req_doc["messages"].to<JsonArray>();
-    JsonObject sys_msg = messages.add<JsonObject>();
-    sys_msg["role"] = "system";
-    sys_msg["content"] = build_system_prompt();
-
-    JsonObject usr_msg = messages.add<JsonObject>();
-    usr_msg["role"] = "user";
-    usr_msg["content"] = user_prompt;
-
-    add_openai_tools(req_doc["tools"].to<JsonArray>());
-
+    JsonArray messages = req_doc["messages"];
     for (int turn = 0; turn < MAX_TOOL_TURNS; ++turn) {
         String payload;
         serializeJson(req_doc, payload);
@@ -420,6 +409,120 @@ String post_anthropic(const DeviceConfig& cfg, const String& user_prompt) {
     return "Done! I finished updating everything.";
 }
 
+String post_openai_compat(const DeviceConfig& cfg, const String& user_prompt) {
+    JsonDocument req_doc;
+    req_doc["model"] = cfg.ai_model;
+    req_doc["max_tokens"] = 1024;
+
+    JsonArray messages = req_doc["messages"].to<JsonArray>();
+    JsonObject sys_msg = messages.add<JsonObject>();
+    sys_msg["role"] = "system";
+    sys_msg["content"] = build_system_prompt();
+
+    JsonObject usr_msg = messages.add<JsonObject>();
+    usr_msg["role"] = "user";
+    usr_msg["content"] = user_prompt;
+
+    add_openai_tools(req_doc["tools"].to<JsonArray>());
+    return run_openai_compat_doc(cfg, req_doc);
+}
+
+bool base64_encode_psram(const uint8_t* data, size_t len, String& out) {
+    size_t max_b64 = ((len + 2U) / 3U) * 4U + 4U;
+    unsigned char* b64 = static_cast<unsigned char*>(ps_malloc(max_b64));
+    if (!b64) b64 = static_cast<unsigned char*>(malloc(max_b64));
+    if (!b64) return false;
+    size_t olen = 0;
+    int rc = mbedtls_base64_encode(b64, max_b64, &olen, data, len);
+    if (rc == 0) {
+        out.reserve(olen + 1);
+        out.concat(reinterpret_cast<const char*>(b64), olen);
+    }
+    free(b64);
+    return rc == 0;
+}
+
+String transcribe_openai_whisper(const DeviceConfig& cfg, const uint8_t* wav, size_t wav_len) {
+    String base = cfg.ai_base_url;
+    while (base.endsWith("/")) base.remove(base.length() - 1);
+    String url = base + "/audio/transcriptions";
+
+    const char* boundary = "----GraceVoiceBoundary7f2a";
+    String head = "--";
+    head += boundary;
+    head += "\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nwhisper-1\r\n--";
+    head += boundary;
+    head += "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"voice.wav\"\r\nContent-Type: audio/wav\r\n\r\n";
+    String tail = "\r\n--";
+    tail += boundary;
+    tail += "--\r\n";
+
+    size_t total_len = head.length() + wav_len + tail.length();
+    uint8_t* body = static_cast<uint8_t*>(ps_malloc(total_len));
+    if (!body) body = static_cast<uint8_t*>(malloc(total_len));
+    if (!body) return "";
+
+    memcpy(body, head.c_str(), head.length());
+    memcpy(body + head.length(), wav, wav_len);
+    memcpy(body + head.length() + wav_len, tail.c_str(), tail.length());
+
+    WiFiClientSecure client;
+    client.setInsecure();
+    HTTPClient http;
+    http.setTimeout(25000);
+    String transcript;
+    if (http.begin(client, url)) {
+        String ctype = "multipart/form-data; boundary=";
+        ctype += boundary;
+        http.addHeader("Content-Type", ctype);
+        http.addHeader("Authorization", "Bearer " + cfg.ai_api_key);
+        int code = http.POST(body, total_len);
+        if (code >= 200 && code < 300) {
+            JsonDocument doc;
+            if (deserializeJson(doc, http.getString()) == DeserializationError::Ok) {
+                transcript = doc["text"] | "";
+            }
+        }
+        http.end();
+    }
+    free(body);
+    transcript.trim();
+    return transcript;
+}
+
+String post_openai_compat_audio(const DeviceConfig& cfg, const uint8_t* wav, size_t wav_len) {
+    String b64;
+    if (!base64_encode_psram(wav, wav_len, b64)) {
+        return "Sorry, I ran out of memory encoding audio.";
+    }
+
+    JsonDocument req_doc;
+    req_doc["model"] = cfg.ai_model;
+    req_doc["max_tokens"] = 1024;
+
+    JsonArray messages = req_doc["messages"].to<JsonArray>();
+    JsonObject sys_msg = messages.add<JsonObject>();
+    sys_msg["role"] = "system";
+    sys_msg["content"] = build_system_prompt();
+
+    JsonObject usr_msg = messages.add<JsonObject>();
+    usr_msg["role"] = "user";
+    JsonArray parts = usr_msg["content"].to<JsonArray>();
+
+    JsonObject p0 = parts.add<JsonObject>();
+    p0["type"] = "text";
+    p0["text"] = "Listen to the user's spoken request and reply concisely as Grace. Call any needed tools first.";
+
+    JsonObject p1 = parts.add<JsonObject>();
+    p1["type"] = "input_audio";
+    JsonObject ia = p1["input_audio"].to<JsonObject>();
+    ia["data"] = b64;
+    ia["format"] = "wav";
+
+    add_openai_tools(req_doc["tools"].to<JsonArray>());
+    return run_openai_compat_doc(cfg, req_doc);
+}
+
 }  // namespace
 
 void direct_ai_init() {
@@ -427,8 +530,9 @@ void direct_ai_init() {
 }
 
 void direct_ai_loop() {
+    if (ws_client_is_connected()) return;
     const auto& cfg = setup_portal_config();
-    if (cfg.conn_mode != "direct") return;
+    if (cfg.conn_mode != "direct" && !grace_voice_is_hybrid_ready()) return;
     uint32_t now = millis();
     if (now - last_direct_hb_ms >= DIRECT_HB_INTERVAL_MS) {
         last_direct_hb_ms = now;
@@ -462,12 +566,51 @@ String direct_ai_prompt(const char* text) {
     return reply;
 }
 
+String direct_ai_prompt_audio(const uint8_t* wav_bytes, size_t wav_len) {
+    const auto& cfg = setup_portal_config();
+    if (WiFi.status() != WL_CONNECTED) {
+        String err = "I'm not connected to Wi-Fi yet.";
+        uart_send_say(err.c_str(), 0);
+        return err;
+    }
+    if (cfg.ai_api_key.length() == 0) {
+        String err = "Please add an AI API key in Grace Setup first.";
+        uart_send_say(err.c_str(), 0);
+        return err;
+    }
+    if (!wav_bytes || wav_len <= 44) {
+        return "";
+    }
+
+    uart_send_emote("curious", 15000);
+    String reply;
+    if (cfg.ai_provider == "openai") {
+        String transcript = transcribe_openai_whisper(cfg, wav_bytes, wav_len);
+        if (transcript.isEmpty()) {
+            reply = "Sorry, I didn't catch that.";
+        } else {
+            reply = post_openai_compat(cfg, transcript);
+        }
+    } else if (cfg.ai_provider == "anthropic") {
+        reply = "Sorry, Claude direct voice needs OpenAI or Gemini selected.";
+    } else {
+        reply = post_openai_compat_audio(cfg, wav_bytes, wav_len);
+    }
+
+    uart_send_emote("speaking", 5000);
+    uart_send_say(reply.c_str(), 0);
+    return reply;
+}
+
 void direct_ai_handle_event(const char* json_line) {
     if (!json_line || !json_line[0]) return;
     JsonDocument doc;
     if (deserializeJson(doc, json_line) != DeserializationError::Ok) return;
-    const char* evt = doc["event"] | "";
-    if (strcmp(evt, "wake") == 0) {
-        uart_send_emote("listening", 4000);
+    const char* ev = doc["ev"] | doc["event"] | "";
+    if (strcmp(ev, "PETTED") == 0 || strcmp(ev, "wake") == 0) {
+        if (grace_voice_is_hybrid_ready() && grace_voice_trigger_listen()) {
+            return;
+        }
+        uart_send_emote("happy", 3000);
     }
 }

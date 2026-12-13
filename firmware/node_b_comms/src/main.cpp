@@ -10,6 +10,7 @@
 #include "grace_cron.h"
 #include "grace_memory.h"
 #include "grace_power.h"
+#include "grace_voice.h"
 #include "local_eyes.h"
 #include "sys_perf.h"
 #include "ws_client.h"
@@ -25,8 +26,12 @@ void task_audio_tx(void* param) {
     (void)param;
     for (;;) {
         size_t samples = audio_read_mic_20ms(mic_pcm);
-        if (samples > 0 && ws_client_is_connected()) {
-            ws_send_pcm_frame(mic_pcm, samples);
+        if (samples > 0) {
+            if (ws_client_is_connected()) {
+                ws_send_pcm_frame(mic_pcm, samples);
+            } else {
+                grace_voice_feed_pcm(mic_pcm, samples);
+            }
         } else {
             vTaskDelay(pdMS_TO_TICKS(5));
         }
@@ -68,6 +73,7 @@ void task_net_loop(void* param) {
         direct_ai_loop();
         grace_cron_loop();
         grace_power_loop();
+        grace_voice_loop();
         sys_perf_loop();
         vTaskDelay(pdMS_TO_TICKS(5));
     }
@@ -85,7 +91,7 @@ void task_uart_rx(void* param) {
                     setup_portal_update_node_a_stat(uart_rx_buf);
                     if (ws_client_is_connected()) {
                         ws_send_text_line(uart_rx_buf);
-                    } else if (setup_portal_config().conn_mode == "direct") {
+                    } else if (setup_portal_config().conn_mode == "direct" || grace_voice_is_hybrid_ready()) {
                         direct_ai_handle_event(uart_rx_buf);
                     }
                 }
@@ -121,6 +127,7 @@ void setup() {
 #endif
     setup_portal_init();
     grace_power_init();
+    grace_voice_init();
     sys_perf_init();
     grace_memory_init();
     grace_cron_init();
@@ -136,7 +143,7 @@ void setup() {
         if (!cfg.relay_host.isEmpty()) {
             ws_client_init(cfg.relay_host.c_str(), cfg.relay_port, RELAY_PATH);
         }
-        if (cfg.conn_mode == "direct") {
+        if (cfg.conn_mode == "direct" || grace_voice_is_hybrid_ready()) {
             direct_ai_init();
         }
     }
@@ -151,7 +158,7 @@ void setup() {
     xTaskCreatePinnedToCore(task_local_eyes, "task_local_eyes", 6144, nullptr, 3, nullptr, 1);
 #endif
     xTaskCreatePinnedToCore(task_uart_rx,   "task_uart_rx",   4096, nullptr, 3, nullptr, 0);
-    xTaskCreatePinnedToCore(task_net_loop,  "task_net_loop", 12288, nullptr, 1, nullptr, 0);
+    xTaskCreatePinnedToCore(task_net_loop,  "task_net_loop", 16384, nullptr, 1, nullptr, 0);
 }
 
 void loop() {
