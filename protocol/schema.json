@@ -14,7 +14,7 @@
         "0x01": {
           "name": "PCM_AUDIO",
           "uplink": "16kHz 16-bit signed LE mono, 20ms chunks (640 bytes)",
-          "downlink": "24kHz 16-bit signed LE mono from Gemini Live"
+          "downlink": "24kHz 16-bit signed LE mono from AI provider or music stream"
         },
         "0x02": {
           "name": "JPEG_IMAGE",
@@ -150,8 +150,8 @@
         "t": { "const": "cmd" },
         "seq": { "type": "integer", "minimum": 0 },
         "op": { "const": "say" },
-        "text": { "type": "string", "minLength": 1, "maxLength": 220 },
-        "ms": { "type": "integer", "minimum": 1000, "maximum": 30000 }
+        "text": { "type": "string", "minLength": 1, "maxLength": 480 },
+        "ms": { "type": "integer", "minimum": 0, "maximum": 30000 }
       },
       "additionalProperties": false
     },
@@ -228,7 +228,20 @@
         "wifi_rssi": { "type": "integer" },
         "tasks": { "type": "integer", "minimum": 0 },
         "uptime_s": { "type": "integer", "minimum": 0 },
-        "fps": { "type": "integer", "minimum": 0 }
+        "fps": { "type": "integer", "minimum": 0 },
+        "spi_mhz": { "type": "integer", "minimum": 0 },
+        "power_profile": { "type": "string", "enum": ["performance", "balanced", "battery_saver"] },
+        "effective_profile": { "type": "string", "enum": ["performance", "balanced", "battery_saver"] },
+        "auto_battery_saver": { "type": "boolean" },
+        "auto_saver_active": { "type": "boolean" },
+        "battery_pct": { "type": "integer", "minimum": -1, "maximum": 100 },
+        "vbat": { "type": "number", "minimum": 0 },
+        "vbat_source": { "type": "string", "enum": ["usb", "local", "node_a"] },
+        "backlight_pct": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "wifi_tx_dbm": { "type": "number" },
+        "wifi_sleep": { "type": "boolean" },
+        "reading_speed": { "type": "string", "enum": ["slow", "normal", "fast"] },
+        "desk_clock": { "type": "boolean" }
       },
       "additionalProperties": false
     }

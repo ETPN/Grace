@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -44,7 +45,6 @@ from server import (  # noqa: E402
     RelayServer,
     _default_grace_http,
 )
-from web_ui import start_web_dashboard  # noqa: E402
 from tools import (  # noqa: E402
     ROBOT_TOOLS,
     get_anthropic_tools,
@@ -1023,6 +1023,22 @@ async def test_default_grace_http_handles_split_tcp_packets() -> None:
         await srv.wait_closed()
 
 
+def test_protocol_schema_matches_firmware_sys_perf_and_cmd_say() -> None:
+    schema = json.loads((ROOT_DIR / "protocol" / "schema.json").read_text(encoding="utf-8"))
+
+    cmd_say_props = schema["$defs"]["cmd_say"]["properties"]
+    assert cmd_say_props["text"]["maxLength"] == 480
+    assert cmd_say_props["ms"]["minimum"] == 0
+
+    uart_bridge = (ROOT_DIR / "firmware" / "node_b_comms" / "src" / "uart_bridge.h").read_text(encoding="utf-8")
+    assert "i < 480" in uart_bridge
+
+    sys_perf_src = (ROOT_DIR / "firmware" / "node_b_comms" / "src" / "sys_perf.cpp").read_text(encoding="utf-8")
+    fw_keys = set(re.findall(r'doc\["([a-z0-9_]+)"\]\s*=', sys_perf_src))
+    schema_keys = set(schema["$defs"]["sys_perf"]["properties"].keys())
+    assert fw_keys == schema_keys
+
+
 @pytest.mark.asyncio
 async def test_grace_device_tools_and_ws_tool_bridge(tmp_path: Path) -> None:
     calls: list[tuple[str, str, str, Any]] = []
@@ -1148,3 +1164,19 @@ async def test_web_ui_grace_proxy_routes(tmp_path: Path) -> None:
     finally:
         srv.close()
         await srv.wait_closed()
+
+
+def test_protocol_schema_matches_firmware_sys_perf_and_cmd_say() -> None:
+    schema = json.loads((ROOT_DIR / "protocol" / "schema.json").read_text(encoding="utf-8"))
+
+    cmd_say_props = schema["$defs"]["cmd_say"]["properties"]
+    assert cmd_say_props["text"]["maxLength"] == 480
+    assert cmd_say_props["ms"]["minimum"] == 0
+
+    uart_bridge = (ROOT_DIR / "firmware" / "node_b_comms" / "src" / "uart_bridge.h").read_text(encoding="utf-8")
+    assert "i < 480" in uart_bridge
+
+    sys_perf_src = (ROOT_DIR / "firmware" / "node_b_comms" / "src" / "sys_perf.cpp").read_text(encoding="utf-8")
+    fw_keys = set(re.findall(r'doc\["([a-z0-9_]+)"\]\s*=', sys_perf_src))
+    schema_keys = set(schema["$defs"]["sys_perf"]["properties"].keys())
+    assert fw_keys == schema_keys

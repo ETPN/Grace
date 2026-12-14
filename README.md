@@ -12,15 +12,19 @@ Single-ESP32-S3 All-in-One (or optional Dual-ESP32) desktop robot named in honor
 |---|---|---|
 | **Node A** *(default)* | AITRIP ESP-WROOM-32 (30-pin Classic ESP32, 3-pack) | https://www.amazon.com/dp/B08D5ZD528 |
 | **Node B** *(and alternate Node A)* | Lonely Binary ESP32-S3 N16R8 Gold Edition (16MB Flash, 8MB PSRAM + breakout) | https://www.amazon.com/dp/B0FNQVZJ6D |
+| **Single-Board Test Base & LCD** *(`esp32s3_lb_base`)* | Lonely Binary ESP32-S3 Expansion Base + 15-pin FPC 1.8" 128×160 `ST7735` LCD (`LB_TFT_18`) | Included with Lonely Binary ESP32-S3 Expansion Kit |
 | **Eyes Display** *(single round screen)* | Teyleten Robot 1.28" 240x240 Round IPS TFT (`GC9A01`, 3-pack) | https://www.amazon.com/dp/B0B7TFRNN1 |
+| **Camera** *(optional, Node B)* | `OV2640` 24-pin DVP Camera Module (`320×240` JPEG @ 1 FPS) | Standard Freenove ESP32-S3-CAM compatible module |
 | **Sensors & Feedback Kit** | Lonely Binary 46-Sensor TinkerBlock Kit (`TK57`, `TK43`, `TK37`, `TK30`, etc.) | https://www.amazon.com/dp/B0GF212QHL · [Kit Docs](https://lonelybinary.com/en-us/products/esp32-s3-stem-learning-kit-46-sensor-modules) |
 | **I2S Microphone** | EC Buying `INMP441` MEMS I2S Mic (5-pack) | https://www.amazon.com/dp/B0C1C64R8S |
 | **I2S Amp + Speaker** | NULLLAB `NS4168` I2S Amp + 3W Speaker Kit (2-pack, MAX98357A-compatible) | https://www.amazon.com/dp/B0GV7S7V77 |
 | **Emotion Backpack** | DIYmall `8x WS2812B` RGB LED Stick (10-pack, `GPIO 19`) | https://www.amazon.com/dp/B0BWH95XSH |
 | **Cliff / Obstacle Sensors** | EC Buying `LM393` IR Obstacle Avoidance Modules (20-pack, 3.3V digital) | https://www.amazon.com/dp/B0CWKWWKYL |
 | **IMU (6-Axis)** | AELYSRC `MPU-6050` GY-521 (3-pack, I2C `0x68`) | https://www.amazon.com/dp/B0HPP7HW9Q |
+| **ToF & Servos** *(Phase 2 optional)* | `VL53L0X` I2C Time-of-Flight Sensor + 2× `SG90` / `MG90S` Micro Servos (`HEAD_TILT`, `LIFT_ARM`) | Standard I2C `0x29` breakout + 50 Hz 5V servos |
 | **Drivetrain** *(Phase 2)* | WWZMDiB `TB6612FNG` Dual Driver (4-pack) + Gebildet Yellow TT Motors & 65mm Wheels (4-pack) | [TB6612FNG](https://www.amazon.com/dp/B0F43L7LLD) · [TT Motors](https://www.amazon.com/dp/B08D39MFN1) |
 | **Power System** | MakerFocus 3.7V 3000mAh LiPo (4-pack) + Teyleten USB-C 5V 2A Charge/Boost (10-pack, keep at `4.2V`) + ProCircFix `4.5-24V -> 3.3V` 1.8A Buck (5-pack) | [LiPo 4-pack](https://www.amazon.com/dp/B08T6GT7DV) · [5V 2A Boost/UPS](https://www.amazon.com/dp/B0GCWKHQH3) · [3.3V Buck](https://www.amazon.com/dp/B0FP2TLXYW) |
+| **Passives** | `1000 µF` electrolytic capacitor (5V rail decoupling) + `2× 100kΩ` 1% resistors (`VBAT_ADC` 1:1 voltage divider) | Standard through-hole / SMD passives |
 
 ## Architecture
 
@@ -29,7 +33,7 @@ Single-ESP32-S3 All-in-One (or optional Dual-ESP32) desktop robot named in honor
   - **`esp32s3_lb_base`:** Single **Lonely Binary ESP32-S3 N16R8** + **Expansion Base** + 15-pin 1.8" 128×160 `ST7735` LCD (zero jumper wires) + `TK37` passive buzzer mood chirps + `TK27` analog wake mic, with the same on-device eyes, paged subtitles, portal, Direct-Cloud AI, NVS memory, and NTP cron/timers.
 - **`firmware/node_a_body/` (Optional Node A — Dedicated Body & Reflexes, Wi-Fi OFF):**
   - Default target: **AITRIP ESP-WROOM-32 (30-pin)** (`esp32_wroom_node_a`); also supports **ESP32-S3 N16R8** (`esp32s3_node_a`)
-  - **Teyleten 1.28" 240x240 Round IPS (`GC9A01`)** with LVGL 8.4 procedural eyes across 8 moods
+  - **Teyleten 1.28" 240x240 Round IPS (`GC9A01`)** with LVGL 8.4 procedural eyes across 14 moods (`neutral`, `happy`, `excited`, `love`, `curious`, `confused`, `listening`, `speaking`, `sleepy`, `sad`, `frustrated`, `hungry`, `startled`, `angry`)
   - `TB6612FNG` dual tread driver + `HEAD_TILT` / `LIFT_ARM` 50 Hz servos
   - 4x active-LOW IR cliff sensors, `VL53L0X` ToF, `MPU6050` IMU, capacitive touch, battery ADC
   - Dedicated `task_safety` FreeRTOS reflex task + offline desk-pet behavior tree
@@ -47,13 +51,13 @@ Single-ESP32-S3 All-in-One (or optional Dual-ESP32) desktop robot named in honor
     - `openai_compat`: Any OpenAI-compatible Chat Completions API (OpenAI, OpenRouter, Groq, DeepSeek, Ollama, LM Studio, vLLM)
     - `anthropic`: Anthropic Claude Messages API
     - Custom adapters via `register_provider(name, factory)`
-  - Translates tool calls (`set_expression`, `move_treads`, `move_head_and_lift`, `control_music`) into clamped Node A NDJSON commands, plus `fallback_local_llm()` when offline.
+  - Translates tool calls (`set_expression`, `move_treads`, `move_head_and_lift`, `control_music`, `save_memory`, `forget_memory`, `set_timer`, `schedule_daily`, `delete_schedule`, `get_device_status`) into clamped Node A NDJSON commands and Node B HTTP API calls, plus `fallback_local_llm()` when offline.
   - **Switchable Music (`relay/music.py`):** Play/pause/skip across Spotify, Pandora, YouTube, YouTube Music, and radio—switchable between the robot's speaker (24 kHz PCM with auto-ducking when the AI speaks) and PC/room speakers.
 - **`protocol/schema.json`:** Single source of truth for NDJSON commands/events and binary WebSocket framing.
 
 ## Pinout Summary (ESP32-S3 N16R8)
 
-Both boards avoid `0, 3, 19, 20, 26-37, 43, 44, 45, 46, 48`.
+Both boards avoid `0, 3, 19, 20, 26-37, 43, 44, 45, 46, 48` for external peripherals (`GPIO 48` is the onboard RGB LED, used exclusively as the mood LED on Single-ESP32 builds).
 
 ### Single-ESP32 All-in-One — `esp32s3_all_in_one` (`firmware/node_b_comms/platformio.ini` — Recommended Minimal Build)
 | Subsystem | Signal | GPIO |
@@ -130,7 +134,7 @@ When testing on a single **Lonely Binary ESP32-S3 N16R8** with the **Expansion B
 |---|---|---|
 | `TK37` (Passive Buzzer) | `VCC -> 3V3`, `GND -> GND`, `Signal -> GPIO 18`, `NC -> leave open` | Plays Vector-style mood chirps |
 | `TK27` (Analog Mic Sensor) | `VCC -> 3V3`, `GND -> GND`, `Signal -> GPIO 8`, `NC -> leave open` | Sound/clap wake-up (`ADC1`); use `INMP441` for full AI voice |
-| Battery ADC *(optional LiPo)* | `VBAT+ -> 100kΩ -> GPIO 5 -> 100kΩ -> GND` | `GPIO 5` (`ADC1_CH4`) | Feeds `≤ 20%` Auto Battery Saver directly on Single-ESP32 builds |
+| Battery ADC *(optional LiPo)* | `GPIO 5` (`ADC1_CH4`) | `VBAT+ -> 100kΩ -> GPIO 5 -> 100kΩ -> GND`; feeds `≤ 20%` Auto Battery Saver directly on Single-ESP32 builds |
 
 ## Power Rail (1S 3000mAh LiPo + Teyleten 5V 2A UPS + ProCircFix 3.3V Buck)
 - **Charger / Boost:** Leave Teyleten `5V 2A` USB-C board at default **`4.2V`** (do **not** bridge `4.35V`) with a **1000 µF** capacitor across `5V`/`GND`.
@@ -169,3 +173,33 @@ When testing on a single **Lonely Binary ESP32-S3 N16R8** with the **Expansion B
 .\.venv\Scripts\pytest.exe -c relay\pytest.ini relay\tests\test_relay.py -v
 .\.venv\Scripts\python.exe relay\server.py
 ```
+
+## Node B HTTP API Reference
+
+All endpoints are served on Grace's local web server (`http://192.168.4.1` in setup AP mode, or `http://<GRACE-IP>/` / `http://grace.local/` on Wi-Fi) with CORS enabled for Companion Hub bridging:
+
+| Endpoint | Methods | Purpose |
+|---|---|---|
+| `/` | `GET` | Captive setup portal, Eyes & Color Studio, Chat, Power/Display/Memory/Cron controls |
+| `/api/scan` | `GET` | Scan nearby 2.4 GHz Wi-Fi networks |
+| `/api/config` | `GET` | Read current NVS configuration (secrets masked) |
+| `/api/save` | `POST` | Save Wi-Fi, AI mode/provider, eye color, and music settings to NVS |
+| `/api/status` | `GET` | Wi-Fi/WS connection state, IP, mood, color, and battery telemetry |
+| `/api/perf` | `GET` | Live Task Manager JSON (`cpu_pct`, `core0_pct`, `core1_pct`, `temp_c`, heap/PSRAM/flash, `fps`, `spi_mhz`, power & battery state) |
+| `/api/power` | `GET`, `POST` | Get/set power profile (`performance`, `balanced`, `battery_saver`) and `≤ 20%` Auto Battery Saver |
+| `/api/display` | `GET`, `POST` | Get/set subtitle `reading_speed` (`slow`, `normal`, `fast`) and `desk_clock` Glance mode |
+| `/api/voice` | `GET`, `POST` | Get voice status (`mic_ready`, `amp_ready`, `voice_busy`) or trigger a PSRAM voice capture + Direct-Cloud reply |
+| `/api/memory` | `GET`, `POST` | List, save, or delete persistent NVS memories (`key`/`value`) |
+| `/api/cron` | `GET`, `POST` | List, add, or delete NTP-backed timers and daily schedules |
+| `/api/backup` | `GET`, `POST` | Export or restore full JSON backup (config, memories, schedules) |
+| `/api/face` | `POST` | Trigger an eye mood (`val`, `ms`) or color (`hex`) |
+| `/api/chat` | `POST` | Send a text prompt to Direct-Cloud AI (multi-turn tool loop) |
+| `/api/say` | `POST` | Display paged subtitles (`text`, optional `ms`) on Grace's screen |
+| `/api/pair` | `POST` | Live-pair Grace's WebSocket client to a Companion Hub IP |
+| `/update` | `POST` | Wi-Fi OTA `.bin` firmware upload |
+
+## Custom Dual-ESP32-S3 Mainboard PCB (Rev 1 Design)
+
+Hardware design specs and implementation plan for consolidating the Phase 2 Dual-ESP32 wiring onto a single 4-layer JLCPCB PCBA mainboard:
+- [Dual-ESP32-S3 Mainboard PCB Design Spec](docs/superpowers/specs/2026-12-13-dual-esp32-mainboard-pcb-design.md)
+- [Dual-ESP32-S3 Mainboard PCB Implementation Plan](docs/superpowers/plans/2026-12-13-dual-esp32-mainboard-pcb.md)
