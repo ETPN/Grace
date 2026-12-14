@@ -9,6 +9,7 @@
 #include "direct_ai.h"
 #include "grace_cron.h"
 #include "grace_memory.h"
+#include "grace_ota.h"
 #include "grace_power.h"
 #include "grace_voice.h"
 #include "local_eyes.h"
@@ -88,6 +89,7 @@ void task_uart_rx(void* param) {
             if (c == '\n') {
                 uart_rx_buf[uart_rx_len] = '\0';
                 if (uart_rx_len > 0) {
+                    grace_ota_on_uart_line(uart_rx_buf);
                     setup_portal_update_node_a_stat(uart_rx_buf);
                     if (ws_client_is_connected()) {
                         ws_send_text_line(uart_rx_buf);
@@ -126,6 +128,7 @@ void setup() {
     Serial.println("[Grace] Local eyes ready");
 #endif
     setup_portal_init();
+    grace_ota_init();
     grace_power_init();
     grace_voice_init();
     sys_perf_init();

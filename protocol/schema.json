@@ -32,6 +32,11 @@
     { "$ref": "#/$defs/cmd_stop" },
     { "$ref": "#/$defs/cmd_net" },
     { "$ref": "#/$defs/cmd_say" },
+    { "$ref": "#/$defs/cmd_ota_begin" },
+    { "$ref": "#/$defs/cmd_ota_chunk" },
+    { "$ref": "#/$defs/cmd_ota_end" },
+    { "$ref": "#/$defs/cmd_ota_abort" },
+    { "$ref": "#/$defs/ota_ack" },
     { "$ref": "#/$defs/evt_cliff" },
     { "$ref": "#/$defs/evt_picked_up" },
     { "$ref": "#/$defs/evt_petted" },
@@ -155,6 +160,61 @@
       },
       "additionalProperties": false
     },
+    "cmd_ota_begin": {
+      "type": "object",
+      "required": ["t", "seq", "op", "size", "sha256"],
+      "properties": {
+        "t": { "const": "cmd" },
+        "seq": { "type": "integer", "minimum": 0 },
+        "op": { "const": "ota_begin" },
+        "size": { "type": "integer", "minimum": 1 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" }
+      },
+      "additionalProperties": false
+    },
+    "cmd_ota_chunk": {
+      "type": "object",
+      "required": ["t", "seq", "op", "idx", "data"],
+      "properties": {
+        "t": { "const": "cmd" },
+        "seq": { "type": "integer", "minimum": 0 },
+        "op": { "const": "ota_chunk" },
+        "idx": { "type": "integer", "minimum": 0 },
+        "data": { "type": "string", "minLength": 1, "maxLength": 520 }
+      },
+      "additionalProperties": false
+    },
+    "cmd_ota_end": {
+      "type": "object",
+      "required": ["t", "seq", "op"],
+      "properties": {
+        "t": { "const": "cmd" },
+        "seq": { "type": "integer", "minimum": 0 },
+        "op": { "const": "ota_end" }
+      },
+      "additionalProperties": false
+    },
+    "cmd_ota_abort": {
+      "type": "object",
+      "required": ["t", "seq", "op"],
+      "properties": {
+        "t": { "const": "cmd" },
+        "seq": { "type": "integer", "minimum": 0 },
+        "op": { "const": "ota_abort" }
+      },
+      "additionalProperties": false
+    },
+    "ota_ack": {
+      "type": "object",
+      "required": ["t", "ok", "idx"],
+      "properties": {
+        "t": { "const": "ota" },
+        "ok": { "type": "boolean" },
+        "idx": { "type": "integer" },
+        "msg": { "type": "string", "maxLength": 120 }
+      },
+      "additionalProperties": false
+    },
     "evt_cliff": {
       "type": "object",
       "required": ["t", "ev", "mask"],
@@ -203,7 +263,9 @@
         "vbat": { "type": "number", "minimum": 0 },
         "mode": { "type": "string", "enum": ["SAFETY", "ONLINE", "OFFLINE"] },
         "head": { "type": "integer" },
-        "lift": { "type": "integer" }
+        "lift": { "type": "integer" },
+        "fw": { "type": "string", "maxLength": 32 },
+        "target": { "type": "string", "maxLength": 48 }
       },
       "additionalProperties": false
     },

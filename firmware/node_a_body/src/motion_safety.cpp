@@ -1,4 +1,5 @@
 #include "motion_safety.h"
+#include "uart_ota.h"
 #include "pins.h"
 #include "config.h"
 #include "robot_state.h"
@@ -247,6 +248,9 @@ void motion_safety_init() {
 }
 
 bool motion_drive(int left, int right, uint32_t ms) {
+    if (uart_ota_is_active()) {
+        return false;
+    }
     bool safety_active = false;
     if (xSemaphoreTake(g_state.mutex, pdMS_TO_TICKS(5)) == pdTRUE) {
         safety_active = g_state.safety_override;

@@ -4,8 +4,16 @@
 #include "robot_state.h"
 #include "eyes_lvgl.h"
 #include "motion_safety.h"
+#include "uart_ota.h"
 
 #include <ArduinoJson.h>
+
+#ifndef FW_VERSION
+#define FW_VERSION "0.2.0"
+#endif
+#ifndef FW_TARGET
+#define FW_TARGET "esp32_wroom_node_a"
+#endif
 
 namespace {
 
@@ -65,6 +73,10 @@ void handle_command_line(const char* line) {
             eyes_set_color(rgb);
         }
     } else if (strcmp(op, "drive") == 0) {
+        if (uart_ota_is_active()) {
+            motion_stop();
+            return;
+        }
         int l = doc["l"] | 0;
         int r = doc["r"] | 0;
         uint32_t ms = doc["ms"] | 200;
@@ -81,6 +93,18 @@ void handle_command_line(const char* line) {
         const char* txt = doc["text"] | "";
         uint32_t ms = doc["ms"] | 0;
         eyes_show_text(txt, ms);
+    } else if (strcmp(op, "ota_begin") == 0) {
+        uint32_t sz = doc["size"] | 0U;
+        const char* sha = doc["sha256"] | "";
+        uart_ota_handle_begin(sz, sha);
+    } else if (strcmp(op, "ota_chunk") == 0) {
+        int32_t idx = doc["idx"] | -1;
+        const char* data = doc["data"] | "";
+        uart_ota_handle_chunk(idx, data);
+    } else if (strcmp(op, "ota_end") == 0) {
+        uart_ota_handle_end();
+    } else if (strcmp(op, "ota_abort") == 0) {
+        uart_ota_handle_abort();
     } else if (strcmp(op, "net") == 0) {
         bool online = doc["online"] | false;
         if (xSemaphoreTake(g_state.mutex, pdMS_TO_TICKS(5)) == pdTRUE) {
@@ -139,6 +163,8 @@ void send_stat_heartbeat() {
     doc["mode"] = robot_mode_str(mode);
     doc["head"] = head;
     doc["lift"] = lift;
+    doc["fw"] = FW_VERSION;
+    doc["target"] = FW_TARGET;
     serializeJson(doc, Serial1);
     Serial1.write('\n');
 }
@@ -174,8 +200,8 @@ void handle_usb_bench_line(const char* line) {
 }
 
 void uart_link_init() {
-    Serial1.begin(UART1_BAUD, SERIAL_8N1, PIN_UART1_RX, PIN_UART1_TX);
     Serial1.setRxBufferSize(1024);
+    Serial1.begin(UART1_BAUD, SERIAL_8N1, PIN_UART1_RX, PIN_UART1_TX);
 }
 
 void task_uart(void* param) {
@@ -241,8 +267,9 @@ void task_uart(void* param) {
             }
         }
 
-        // Emit 1 Hz status heartbeat
-        if (now - last_stat_ms >= STAT_INTERVAL_MS) {
+        // Emit 1 Hz status heartbeat (paused during active UART OTA)
+        uart_ota_tick();
+        if (!uart_ota_is_active() && (now - last_stat_ms >= STAT_INTERVAL_MS)) {
             last_stat_ms = now;
             send_stat_heartbeat();
         }

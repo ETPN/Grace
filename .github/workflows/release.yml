@@ -1,0 +1,79 @@
+name: Build & Publish Grace OTA Firmware Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.2.0)"
+        required: true
+        default: "v0.2.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine release tag & version
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install PlatformIO
+        run: pip install --upgrade platformio
+
+      - name: Build Node A firmware targets
+        env:
+          PLATFORMIO_BUILD_FLAGS: '-DFW_VERSION=\"${{ steps.meta.outputs.version }}\"'
+        run: |
+          pio run -d firmware/node_a_body -e esp32_wroom_node_a -e esp32s3_node_a
+
+      - name: Build Node B & Single-ESP32 firmware targets
+        env:
+          PLATFORMIO_BUILD_FLAGS: '-DFW_VERSION=\"${{ steps.meta.outputs.version }}\"'
+        run: |
+          pio run -d firmware/node_b_comms -e esp32s3_node_b -e esp32s3_all_in_one -e esp32s3_lb_base
+
+      - name: Collect binaries & generate manifest.json
+        run: |
+          mkdir -p dist
+          cp firmware/node_a_body/.pio/build/esp32_wroom_node_a/firmware.bin dist/esp32_wroom_node_a.bin
+          cp firmware/node_a_body/.pio/build/esp32s3_node_a/firmware.bin dist/esp32s3_node_a.bin
+          cp firmware/node_b_comms/.pio/build/esp32s3_node_b/firmware.bin dist/esp32s3_node_b.bin
+          cp firmware/node_b_comms/.pio/build/esp32s3_all_in_one/firmware.bin dist/esp32s3_all_in_one.bin
+          cp firmware/node_b_comms/.pio/build/esp32s3_lb_base/firmware.bin dist/esp32s3_lb_base.bin
+          python3 scripts/build_ota_manifest.py \
+            --version "${{ steps.meta.outputs.version }}" \
+            --tag "${{ steps.meta.outputs.tag }}" \
+            --repo "${{ github.repository }}" \
+            --dist-dir dist
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Grace Firmware ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            dist/*.bin
+            dist/manifest.json

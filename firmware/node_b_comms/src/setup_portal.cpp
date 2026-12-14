@@ -5,6 +5,7 @@
 #include "direct_ai.h"
 #include "grace_cron.h"
 #include "grace_memory.h"
+#include "grace_ota.h"
 #include "grace_power.h"
 #include "grace_voice.h"
 #include "sys_perf.h"
@@ -318,7 +319,7 @@ summary{cursor:pointer;font-size:12px;color:var(--m)}
         </div>
       </div>
     </details>
-    <details id="maint-box" ontoggle="if(this.open)loadDisplay()">
+    <details id="maint-box" ontoggle="if(this.open){loadDisplay();loadGhOta();}">
       <summary>Display, Backup &amp; OTA Update</summary>
       <div style="display:grid;gap:8px;margin-top:8px">
         <div class="sub" style="font-weight:600">Subtitle Reading Speed</div>
@@ -346,7 +347,15 @@ summary{cursor:pointer;font-size:12px;color:var(--m)}
           <button class="btn-sec" onclick="document.getElementById('bak-file').click()">Restore Backup</button>
         </div>
         <div id="bak-msg" class="sub"></div>
-        <div class="sub" style="font-weight:600;margin-top:4px">Wi-Fi Firmware Update (OTA .bin)</div>
+        <div class="sub" style="font-weight:600;margin-top:4px">GitHub Releases Update (Dual-Node OTA)</div>
+        <div id="gh-ota-info" class="sub">Firmware: loading...</div>
+        <div class="r" style="gap:6px">
+          <button class="btn-sec" onclick="checkGhOta()">Check GitHub</button>
+          <button id="gh-ota-btn" class="p" onclick="installGhOta()" style="display:none">Install Update</button>
+        </div>
+        <progress id="gh-ota-prog" value="0" max="100" style="width:100%;display:none"></progress>
+        <div id="gh-ota-msg" class="sub"></div>
+        <div class="sub" style="font-weight:600;margin-top:4px">Manual Firmware Upload (OTA .bin)</div>
         <div class="r" style="gap:6px">
           <input id="ota-file" type="file" accept=".bin" style="flex:1"/>
           <button class="p" onclick="uploadOta()">Upload Firmware</button>
@@ -837,6 +846,32 @@ async function restoreBackup(inp){
   }catch(e){if(msg)msg.textContent="Invalid backup file.";}
   inp.value="";
 }
+let ghOtaPoll=null;
+function renderGhOta(d){
+  const info=document.getElementById("gh-ota-info"),msg=document.getElementById("gh-ota-msg"),btn=document.getElementById("gh-ota-btn"),prog=document.getElementById("gh-ota-prog");
+  if(!d)return;
+  const na=d.node_a_attached?` · Node A: v${d.node_a_fw} (${d.node_a_target})`:" · Single-ESP32";
+  if(info)info.textContent=`Node B: v${d.fw_version} (${d.fw_target})${na}`;
+  if(msg)msg.textContent=d.message||"";
+  if(btn)btn.style.display=(d.update_available&&!d.busy)?"inline-block":"none";
+  if(prog){prog.style.display=d.busy?"block":"none";prog.value=d.progress||0;}
+  if(d.busy&&!ghOtaPoll){ghOtaPoll=setInterval(loadGhOta,1200);}
+  else if(!d.busy&&ghOtaPoll){clearInterval(ghOtaPoll);ghOtaPoll=null;}
+}
+async function loadGhOta(){try{const r=await fetch("/api/ota/status");renderGhOta(await r.json());}catch(e){}}
+async function checkGhOta(){
+  const msg=document.getElementById("gh-ota-msg");
+  if(msg)msg.textContent="Checking GitHub Releases...";
+  try{const r=await fetch("/api/ota/check",{method:"POST"});const d=await r.json();renderGhOta(d.status||d);}
+  catch(e){if(msg)msg.textContent="GitHub check failed.";}
+}
+async function installGhOta(){
+  if(!confirm("Install GitHub firmware update? Grace will reboot when finished."))return;
+  const msg=document.getElementById("gh-ota-msg");
+  if(msg)msg.textContent="Starting update...";
+  try{const r=await fetch("/api/ota/install",{method:"POST"});const d=await r.json();renderGhOta(d.status||d);}
+  catch(e){if(msg)msg.textContent="Failed to start update.";}
+}
 function uploadOta(){
   const inp=document.getElementById("ota-file"),msg=document.getElementById("ota-msg"),prog=document.getElementById("ota-prog");
   const f=inp.files&&inp.files[0];
@@ -1182,6 +1217,31 @@ void handle_post_backup() {
     server.send(200, "application/json", out);
 }
 
+void handle_ota_status() {
+    send_cors();
+    server.send(200, "application/json", grace_ota_status_json());
+}
+
+void handle_ota_check() {
+    send_cors();
+    String err;
+    bool ok = grace_ota_check_now(err);
+    String st = grace_ota_status_json();
+    String out = String("{\"ok\":") + (ok ? "true" : "false") +
+                 ",\"error\":\"" + err + "\",\"status\":" + st + "}";
+    server.send(ok ? 200 : 200, "application/json", out);
+}
+
+void handle_ota_install() {
+    send_cors();
+    String err;
+    bool ok = grace_ota_start_install(err);
+    String st = grace_ota_status_json();
+    String out = String("{\"ok\":") + (ok ? "true" : "false") +
+                 ",\"error\":\"" + err + "\",\"status\":" + st + "}";
+    server.send(ok ? 200 : 400, "application/json", out);
+}
+
 void handle_ota_done() {
     send_cors();
     bool ok = !Update.hasError();
@@ -1444,6 +1504,12 @@ void setup_portal_init() {
     server.on("/api/backup", HTTP_GET, handle_get_backup);
     server.on("/api/backup", HTTP_POST, handle_post_backup);
     server.on("/api/backup", HTTP_OPTIONS, handle_options);
+    server.on("/api/ota/status", HTTP_GET, handle_ota_status);
+    server.on("/api/ota/status", HTTP_OPTIONS, handle_options);
+    server.on("/api/ota/check", HTTP_POST, handle_ota_check);
+    server.on("/api/ota/check", HTTP_OPTIONS, handle_options);
+    server.on("/api/ota/install", HTTP_POST, handle_ota_install);
+    server.on("/api/ota/install", HTTP_OPTIONS, handle_options);
     server.on("/update", HTTP_POST, handle_ota_done, handle_ota_upload);
     server.on("/update", HTTP_OPTIONS, handle_options);
     server.on("/api/memory", HTTP_GET, handle_get_memory);

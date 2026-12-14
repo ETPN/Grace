@@ -664,6 +664,8 @@ class RelayServer:
             self.recent_events.append(data)
             if len(self.recent_events) > 20:
                 self.recent_events = self.recent_events[-20:]
+        elif t == "ota":
+            self.last_ota = data
 
     async def handle_client(self, websocket: ServerConnection) -> None:
         logger.info(

@@ -1180,3 +1180,65 @@ def test_protocol_schema_matches_firmware_sys_perf_and_cmd_say() -> None:
     fw_keys = set(re.findall(r'doc\["([a-z0-9_]+)"\]\s*=', sys_perf_src))
     schema_keys = set(schema["$defs"]["sys_perf"]["properties"].keys())
     assert fw_keys == schema_keys
+
+
+def test_protocol_schema_dual_ota_and_stat_version() -> None:
+    schema = json.loads((ROOT_DIR / "protocol" / "schema.json").read_text(encoding="utf-8"))
+    defs = schema["$defs"]
+    one_of_refs = {entry["$ref"] for entry in schema["oneOf"]}
+
+    for name in ("cmd_ota_begin", "cmd_ota_chunk", "cmd_ota_end", "cmd_ota_abort", "ota_ack"):
+        assert name in defs, f"Missing schema $def: {name}"
+        assert f"#/$defs/{name}" in one_of_refs, f"Missing oneOf ref: {name}"
+
+    assert defs["cmd_ota_chunk"]["properties"]["data"]["maxLength"] <= 520
+    stat_props = defs["stat_heartbeat"]["properties"]
+    assert "fw" in stat_props
+    assert "target" in stat_props
+
+    # Verify relay records stat fw/target and handles ota ack packets cleanly
+    relay = RelayServer()
+    relay._record_incoming_json({"t": "stat", "vbat": 4.05, "mode": "ONLINE", "head": 0, "lift": 0, "fw": "0.2.0", "target": "esp32_wroom_node_a"})
+    assert relay.last_stat is not None
+    assert relay.last_stat["fw"] == "0.2.0"
+    assert relay.last_stat["target"] == "esp32_wroom_node_a"
+    relay._record_incoming_json({"t": "ota", "ok": True, "idx": -1, "msg": "ready"})
+
+
+def test_build_ota_manifest_script(tmp_path: Path) -> None:
+    import hashlib
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("build_ota_manifest", ROOT_DIR / "scripts" / "build_ota_manifest.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    payload_a = b"FAKE_NODE_A_BIN_1234"
+    payload_b = b"FAKE_NODE_B_BIN_567890"
+    (tmp_path / "esp32_wroom_node_a.bin").write_bytes(payload_a)
+    (tmp_path / "esp32s3_node_b.bin").write_bytes(payload_b)
+
+    manifest = mod.build_manifest("v0.3.0", "v0.3.0", "ETPN/Grace", tmp_path)
+    assert manifest["version"] == "0.3.0"
+    assert manifest["tag"] == "v0.3.0"
+    assert set(manifest["targets"].keys()) == {"esp32_wroom_node_a", "esp32s3_node_b"}
+    assert manifest["targets"]["esp32_wroom_node_a"] == {
+        "url": "https://github.com/ETPN/Grace/releases/download/v0.3.0/esp32_wroom_node_a.bin",
+        "sha256": hashlib.sha256(payload_a).hexdigest(),
+        "size": len(payload_a),
+    }
+    assert manifest["targets"]["esp32s3_node_b"]["size"] == len(payload_b)
+
+
+def test_firmware_ota_safety_invariants() -> None:
+    uart_link = (ROOT_DIR / "firmware" / "node_a_body" / "src" / "uart_link.cpp").read_text(encoding="utf-8")
+    assert uart_link.index("Serial1.setRxBufferSize(1024)") < uart_link.index("Serial1.begin(UART1_BAUD")
+
+    motion_safety = (ROOT_DIR / "firmware" / "node_a_body" / "src" / "motion_safety.cpp").read_text(encoding="utf-8")
+    assert "if (uart_ota_is_active())" in motion_safety
+
+    grace_ota = (ROOT_DIR / "firmware" / "node_b_comms" / "src" / "grace_ota.cpp").read_text(encoding="utf-8")
+    assert grace_ota.count("vTaskDelay(1);") >= 2
+    assert "a_fw = g_node_a_fw;" in grace_ota
+    assert "compare_versions(ver, a_fw)" in grace_ota
