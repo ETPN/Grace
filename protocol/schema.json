@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/ETPN/WannaBeVector/protocol/schema.json",
+  "$id": "https://github.com/ETPN/Grace/protocol/schema.json",
   "title": "Grace Dual-ESP32 Desktop Robot Protocol",
   "description": "Single source of truth for Node B <-> Node A 1 Mbps NDJSON UART1 packets and Node B <-> Relay WebSocket frames.",
   "x-transport": {

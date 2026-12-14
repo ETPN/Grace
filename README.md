@@ -4,7 +4,7 @@ Single-ESP32-S3 All-in-One (or optional Dual-ESP32) desktop robot named in honor
 
 > **Only 1 ESP32 Needed:** A single **Lonely Binary ESP32-S3 N16R8** running `firmware/node_b_comms` (`esp32s3_all_in_one` or `esp32s3_lb_base`) runs Grace's eyes, Wi-Fi setup portal, direct-cloud AI, memory, and timers on-chip with zero second ESP32 required. Dual-ESP32 (`node_a_body` + `node_b_comms`) is only needed when adding a dedicated real-time motor/cliff/IMU safety controller.
 
-> **Quick Start — Grace Companion (Windows):** Download [`Start Grace Companion.bat`](https://raw.githubusercontent.com/ETPN/WannaBeVector/main/Start%20Grace%20Companion.bat) to any folder (even `Downloads`) and double-click it — it automatically downloads the Companion app, installs dependencies, opens `http://localhost:8080`, and shows your PC's IP for Grace.
+> **Quick Start — Grace Companion (Windows):** Download [`Start Grace Companion.bat`](https://raw.githubusercontent.com/ETPN/Grace/main/Start%20Grace%20Companion.bat) to any folder (even `Downloads`) and double-click it — it automatically downloads the Companion app, installs dependencies, opens `http://localhost:8080`, and shows your PC's IP for Grace.
 
 ## Hardware BOM (Exact Parts Used)
 
