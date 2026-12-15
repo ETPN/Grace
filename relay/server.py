@@ -22,6 +22,7 @@ from wake_word import WakeWordGate
 from providers import (
     AIProvider,
     AudioChunkEvent,
+    PROVIDER_REGISTRY,
     TextReplyEvent,
     ToolCallEvent,
     create_provider_session,
@@ -65,6 +66,11 @@ def _is_key_set(env_name: str) -> bool:
 
 def _sanitize_env_value(val: str) -> str:
     return val.replace("\r", "").replace("\n", "").replace("\0", "").strip()
+
+
+def _opt_str(d: dict[str, Any], key: str, default: str = "") -> str:
+    val = d.get(key)
+    return default if val is None else str(val)
 
 
 def _write_env_updates(env_path: Path, updates: dict[str, str]) -> None:
@@ -287,12 +293,20 @@ class RelayServer:
     def get_masked_config(self) -> dict[str, Any]:
         any_key = any(_is_key_set(k) for k in ("GEMINI_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "AI_API_KEY"))
         setup_flag = os.getenv("SETUP_COMPLETE", "").strip().lower() == "true"
-        setup_complete = setup_flag or any_key or resolve_provider_name(self._provider_name) == "offline"
+        active_prov = resolve_provider_name(self._provider_name)
+        setup_complete = setup_flag or any_key or active_prov == "offline"
+        prov_model = ""
+        if active_prov == "gemini_live":
+            prov_model = os.getenv("GEMINI_LIVE_MODEL", "")
+        elif active_prov == "openai_realtime":
+            prov_model = os.getenv("OPENAI_REALTIME_MODEL", "")
+        elif active_prov == "anthropic":
+            prov_model = os.getenv("ANTHROPIC_MODEL", "")
         return {
             "setup_complete": setup_complete,
-            "ai_provider": resolve_provider_name(self._provider_name),
+            "ai_provider": active_prov,
             "ai_base_url": os.getenv("AI_BASE_URL", ""),
-            "ai_model": os.getenv("AI_MODEL") or os.getenv("GEMINI_LIVE_MODEL") or os.getenv("OPENAI_REALTIME_MODEL") or os.getenv("ANTHROPIC_MODEL") or "",
+            "ai_model": (os.getenv("AI_MODEL") or prov_model or "").strip(),
             "music_default_output": os.getenv("MUSIC_DEFAULT_OUTPUT", "robot"),
             "music_service": os.getenv("MUSIC_PREFERRED_SERVICE", "auto").strip().lower(),
             "music_cookies_browser": os.getenv("YTDLP_COOKIES_BROWSER", "").strip().lower(),
@@ -328,14 +342,17 @@ class RelayServer:
 
     def update_config(self, updates: dict[str, Any]) -> dict[str, Any]:
         env_updates: dict[str, str] = {}
-        provider = _sanitize_env_value(str(updates.get("ai_provider", ""))).lower()
+        provider = _sanitize_env_value(_opt_str(updates, "ai_provider")).lower()
         prev_provider = resolve_provider_name(self._provider_name)
         if provider:
+            allowed_providers = set(PROVIDER_REGISTRY) | {"offline"}
+            if provider not in allowed_providers:
+                raise ValueError(f"Unsupported ai_provider: {provider!r}")
             env_updates["AI_PROVIDER"] = provider
 
         base_url_changed = False
         if "ai_base_url" in updates:
-            burl = _sanitize_env_value(str(updates["ai_base_url"]))
+            burl = _sanitize_env_value(_opt_str(updates, "ai_base_url"))
             if burl:
                 parsed_burl = urllib.parse.urlparse(burl)
                 if parsed_burl.scheme.lower() not in ("http", "https") or not parsed_burl.netloc:
@@ -345,7 +362,7 @@ class RelayServer:
                 base_url_changed = True
             env_updates["AI_BASE_URL"] = burl
 
-        model_val = _sanitize_env_value(str(updates["ai_model"])) if "ai_model" in updates else ""
+        model_val = _sanitize_env_value(_opt_str(updates, "ai_model")) if "ai_model" in updates else ""
         if model_val:
             model = model_val
             env_updates["AI_MODEL"] = model
@@ -366,21 +383,21 @@ class RelayServer:
                 self.active_music.output_mode = out_mode
 
         if "music_service" in updates:
-            svc = str(updates["music_service"]).strip().lower()
+            svc = _opt_str(updates, "music_service").strip().lower()
             if svc in ALLOWED_MUSIC_SERVICES:
                 env_updates["MUSIC_PREFERRED_SERVICE"] = svc
                 if self.active_music is not None:
                     self.active_music.preferred_service = svc
 
         if "music_cookies_browser" in updates:
-            browser = str(updates["music_cookies_browser"]).strip().lower()
+            browser = _opt_str(updates, "music_cookies_browser").strip().lower()
             if browser in ALLOWED_COOKIE_BROWSERS:
                 env_updates["YTDLP_COOKIES_BROWSER"] = browser
                 if self.active_music is not None:
                     self.active_music.cookies_browser = browser
 
         if "music_cookies_file" in updates:
-            cfile = _sanitize_env_value(str(updates["music_cookies_file"]))
+            cfile = _sanitize_env_value(_opt_str(updates, "music_cookies_file"))
             if cfile.startswith("\\\\") or cfile.startswith("//"):
                 raise ValueError("UNC network paths are not allowed for music_cookies_file")
             env_updates["YTDLP_COOKIES_FILE"] = cfile
@@ -388,22 +405,22 @@ class RelayServer:
                 self.active_music.cookies_file = cfile
 
         if "setup_complete" in updates:
-            if updates["setup_complete"] is True or str(updates["setup_complete"]).strip().lower() == "true":
+            if updates["setup_complete"] is True or _opt_str(updates, "setup_complete").strip().lower() == "true":
                 env_updates["SETUP_COMPLETE"] = "true"
-            elif updates["setup_complete"] is False or str(updates["setup_complete"]).strip().lower() == "false":
+            elif updates["setup_complete"] is False or _opt_str(updates, "setup_complete").strip().lower() == "false":
                 env_updates["SETUP_COMPLETE"] = "false"
 
         if "wake_word_enabled" in updates:
-            ww_on = updates["wake_word_enabled"] is True or str(updates["wake_word_enabled"]).strip().lower() in ("1", "true", "yes", "on")
+            ww_on = updates["wake_word_enabled"] is True or _opt_str(updates, "wake_word_enabled").strip().lower() in ("1", "true", "yes", "on")
             self.wake_word.enabled = ww_on
             env_updates["WAKE_WORD_ENABLED"] = "true" if ww_on else "false"
 
-        if "wake_word_phrase" in updates and _sanitize_env_value(str(updates["wake_word_phrase"])):
-            phrase = _sanitize_env_value(str(updates["wake_word_phrase"]))[:48]
+        if "wake_word_phrase" in updates and _sanitize_env_value(_opt_str(updates, "wake_word_phrase")):
+            phrase = _sanitize_env_value(_opt_str(updates, "wake_word_phrase"))[:48]
             self.wake_word.phrase = phrase
             env_updates["WAKE_WORD_PHRASE"] = phrase
 
-        api_key = _sanitize_env_value(str(updates.get("api_key", "")))
+        api_key = _sanitize_env_value(_opt_str(updates, "api_key"))
         if api_key:
             active_prov = provider or prev_provider
             env_updates["AI_API_KEY"] = api_key
@@ -611,20 +628,21 @@ class RelayServer:
             async def _noop(_pcm: bytes) -> None:
                 return
             music = self._music_factory(_noop)
-            self.active_music = music
             temp_music = True
 
-        result, cmds = await music.handle_tool_call(args, self.next_seq)
-        if self.active_websocket is not None:
-            for cmd in cmds:
-                try:
-                    await self.active_websocket.send(json.dumps(cmd))
-                except websockets.ConnectionClosed:
-                    self.active_websocket = None
-                    break
-        if temp_music:
-            await music.stop_robot_stream()
-        return result
+        try:
+            result, cmds = await music.handle_tool_call(args, self.next_seq)
+            if self.active_websocket is not None:
+                for cmd in cmds:
+                    try:
+                        await self.active_websocket.send(json.dumps(cmd))
+                    except websockets.ConnectionClosed:
+                        self.active_websocket = None
+                        break
+            return result
+        finally:
+            if temp_music:
+                await music.stop_robot_stream()
 
     async def proxy_grace_api(
         self,
@@ -740,6 +758,8 @@ class RelayServer:
         async def send_pcm_frame(pcm_24k: bytes) -> None:
             await websocket.send(bytes([FRAME_PCM]) + pcm_24k)
 
+        if self.active_music is not None:
+            await self.active_music.stop()
         music = self._music_factory(send_pcm_frame)
         self.active_music = music
 
@@ -780,9 +800,10 @@ class RelayServer:
                     music.notify_ai_speaking()
                     await send_pcm_frame(event.data)
                 elif isinstance(event, ToolCallEvent):
+                    tool_args = event.args if isinstance(event.args, dict) else {}
                     if event.name == "control_music":
                         try:
-                            result, cmds = await music.handle_tool_call(event.args, self.next_seq)
+                            result, cmds = await music.handle_tool_call(tool_args, self.next_seq)
                         except (ValueError, TypeError) as err:
                             await ai_session.send_tool_response(event.call_id, event.name, {"status": "error", "error": str(err)})
                             continue
@@ -794,13 +815,13 @@ class RelayServer:
                         continue
                     if event.name in GRACE_DEVICE_TOOLS:
                         try:
-                            result = await self.handle_grace_device_tool(event.name, event.args)
+                            result = await self.handle_grace_device_tool(event.name, tool_args)
                         except (ValueError, TypeError) as err:
                             result = {"ok": False, "error": str(err)}
                         await ai_session.send_tool_response(event.call_id, event.name, result)
                         continue
                     try:
-                        cmds = translate_tool_call(event.name, event.args, self.next_seq)
+                        cmds = translate_tool_call(event.name, tool_args, self.next_seq)
                         for cmd in cmds:
                             if cmd.get("op") == "emote":
                                 self.current_mood = cmd["val"]

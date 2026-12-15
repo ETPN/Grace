@@ -1232,3 +1232,39 @@ def test_firmware_ota_safety_invariants() -> None:
     assert grace_ota.count("vTaskDelay(1);") >= 2
     assert "a_fw = g_node_a_fw;" in grace_ota
     assert "compare_versions(ver, a_fw)" in grace_ota
+
+
+@pytest.mark.asyncio
+async def test_relay_medium_audit_regression_fixes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import os
+    # 1. get_masked_config() does not leak GEMINI_LIVE_MODEL into openai_compat
+    monkeypatch.setenv("AI_PROVIDER", "openai_compat")
+    monkeypatch.setenv("GEMINI_LIVE_MODEL", "gemini-2.5-flash-native-audio-preview-12-2025")
+    monkeypatch.delenv("AI_MODEL", raising=False)
+    relay = RelayServer(env_path=tmp_path / ".env")
+    masked = relay.get_masked_config()
+    assert masked["ai_provider"] == "openai_compat"
+    assert masked["ai_model"] == ""
+
+    # 2. JSON null values do not coerce to literal "None", and invalid ai_provider raises ValueError
+    monkeypatch.setenv("AI_API_KEY", "sk-real-secret")
+    relay.update_config({"api_key": None, "ai_provider": None, "ai_model": None})
+    assert os.environ["AI_API_KEY"] == "sk-real-secret"
+    with pytest.raises(ValueError, match="Unsupported ai_provider"):
+        relay.update_config({"ai_provider": "bogus_provider"})
+
+    # 3. Repeated offline dispatch_music() does not pin a _noop controller on self.active_music
+    res1 = await relay.dispatch_music({"action": "set_volume", "volume": 55})
+    assert res1["volume"] == 55
+    assert relay.active_music is None
+
+    # 4. AnthropicProvider handles non-dict tool_use.input without crashing
+    from providers.anthropic_api import AnthropicProvider
+
+    async def fake_post(_url: str, _headers: dict[str, Any], _payload: dict[str, Any]) -> dict[str, Any]:
+        return {"content": [{"type": "tool_use", "id": "tu_1", "name": "set_expression", "input": ["bad"]}]}
+
+    prov = AnthropicProvider(api_key="k", model="claude-3-5-sonnet-latest", http_post=fake_post)
+    await prov.send_event_context({"t": "evt", "ev": "PETTED"})
+    evt = await prov._queue.get()
+    assert evt == ToolCallEvent(call_id="tu_1", name="set_expression", args={})

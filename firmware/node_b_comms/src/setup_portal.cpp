@@ -1646,6 +1646,21 @@ void setup_portal_init() {
 void setup_portal_loop() {
     if (ap_active) {
         dns.processNextRequest();
+        if (!cfg.wifi_ssid.isEmpty() && WiFi.status() == WL_CONNECTED) {
+            dns.stop();
+            WiFi.softAPdisconnect(true);
+            WiFi.mode(WIFI_STA);
+            ap_active = false;
+            sta_connected = true;
+            MDNS.begin("grace");
+            MDNS.addService("http", "tcp", 80);
+            if (cfg.conn_mode == "relay" && !cfg.relay_host.isEmpty()) {
+                ws_client_init(cfg.relay_host.c_str(), cfg.relay_port, RELAY_PATH);
+            }
+            if (cfg.conn_mode == "direct" || grace_voice_is_hybrid_ready()) {
+                direct_ai_init();
+            }
+        }
     }
     server.handleClient();
     if (reboot_at_ms > 0 && static_cast<int32_t>(millis() - reboot_at_ms) >= 0) {

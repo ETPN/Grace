@@ -98,13 +98,17 @@ class AnthropicProvider:
         self._history.append({"role": "assistant", "content": blocks})
 
         for block in blocks:
+            if not isinstance(block, dict):
+                continue
             btype = block.get("type")
             if btype == "tool_use":
+                raw_in = block.get("input")
+                args = dict(raw_in) if isinstance(raw_in, dict) else {}
                 await self._queue.put(
                     ToolCallEvent(
                         call_id=str(block.get("id", "")),
                         name=str(block.get("name", "")),
-                        args=dict(block.get("input") or {}),
+                        args=args,
                     )
                 )
             elif btype == "text" and block.get("text"):

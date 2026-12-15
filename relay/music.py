@@ -305,15 +305,15 @@ class MusicController:
         args: dict[str, Any],
         next_seq: Callable[[], int],
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-        action = str(args.get("action", "")).lower()
-        query = str(args.get("query", "")).strip()
-        source = str(args.get("source", "auto")).lower()
+        action = ("" if args.get("action") is None else str(args.get("action"))).lower()
+        query = ("" if args.get("query") is None else str(args.get("query"))).strip()
+        source = ("" if args.get("source") is None else str(args.get("source", "auto"))).lower() or "auto"
         if source == "auto" and self.preferred_service != "auto":
             source = self.preferred_service
         cmds: list[dict[str, Any]] = []
 
         if action == "set_output":
-            target = str(args.get("output", "robot")).lower()
+            target = ("" if args.get("output") is None else str(args.get("output"))).lower() or "robot"
             if target not in ("robot", "pc"):
                 return {"status": "error", "error": f"Invalid output: {target}"}, cmds
             self.output_mode = target

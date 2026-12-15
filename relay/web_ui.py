@@ -601,14 +601,20 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 
     function pickAiCard(prov) {
       document.getElementById("cfg-provider").value = prov;
-      onProvSelectChange();
+      onProvSelectChange(true);
     }
 
-    function onProvSelectChange() {
+    function onProvSelectChange(fromUser) {
       const prov = document.getElementById("cfg-provider").value;
       document.querySelectorAll("#ai-cards .choice").forEach(c => {
         c.classList.toggle("sel", c.dataset.prov === prov);
       });
+      if (fromUser) {
+        document.getElementById("cfg-model").value = "";
+        if (prov !== "openai_compat") {
+          document.getElementById("cfg-url").value = "";
+        }
+      }
       document.getElementById("wiz-key-wrap").classList.toggle("hidden", prov === "offline");
       document.getElementById("ai-hint").textContent = AI_HINTS[prov] || "";
     }
@@ -1294,7 +1300,8 @@ async def _handle_http_client(
                 elif path == "/api/music":
                     writer.write(_json_response(200, "OK", await relay.dispatch_music(payload)))
                 elif path == "/api/grace/connect":
-                    writer.write(_json_response(200, "OK", await relay.connect_grace(str(payload.get("host", "")))))
+                    host_val = "" if payload.get("host") is None else str(payload.get("host"))
+                    writer.write(_json_response(200, "OK", await relay.connect_grace(host_val)))
                 elif path == "/api/grace/discover":
                     writer.write(_json_response(200, "OK", await relay.discover_grace()))
                 elif path in (
@@ -1307,8 +1314,8 @@ async def _handle_http_client(
                     grace_path = path.replace("/api/grace/", "/api/", 1)
                     writer.write(_json_response(200, "OK", await relay.proxy_grace_api("POST", grace_path, payload)))
                 elif path == "/api/music/auth/ytmusic/start":
-                    cid = str(payload.get("client_id", ""))
-                    csec = str(payload.get("client_secret", ""))
+                    cid = "" if payload.get("client_id") is None else str(payload.get("client_id"))
+                    csec = "" if payload.get("client_secret") is None else str(payload.get("client_secret"))
                     relay.persist_music_oauth_client("ytmusic", cid, csec)
                     writer.write(_json_response(200, "OK", await relay.music_auth.start_ytmusic_device_login(cid, csec)))
                 elif path == "/api/music/auth/ytmusic/poll":
@@ -1316,7 +1323,7 @@ async def _handle_http_client(
                 elif path == "/api/music/auth/ytmusic/disconnect":
                     writer.write(_json_response(200, "OK", relay.music_auth.disconnect_ytmusic()))
                 elif path == "/api/music/auth/browser/connect":
-                    browser = str(payload.get("browser", "")).strip().lower()
+                    browser = ("" if payload.get("browser") is None else str(payload.get("browser"))).strip().lower()
                     if browser not in ALLOWED_COOKIE_BROWSERS:
                         writer.write(_json_response(400, "Bad Request", {"error": f"Unsupported browser: {browser}"}))
                     else:
@@ -1333,8 +1340,8 @@ async def _handle_http_client(
                             "message": msg,
                         }))
                 elif path == "/api/music/auth/spotify/start":
-                    cid = str(payload.get("client_id", ""))
-                    csec = str(payload.get("client_secret", ""))
+                    cid = "" if payload.get("client_id") is None else str(payload.get("client_id"))
+                    csec = "" if payload.get("client_secret") is None else str(payload.get("client_secret"))
                     relay.persist_music_oauth_client("spotify", cid, csec)
                     writer.write(_json_response(200, "OK", relay.music_auth.start_spotify_login(cid, csec)))
                 else:
