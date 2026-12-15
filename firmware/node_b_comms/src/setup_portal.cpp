@@ -27,6 +27,8 @@ DeviceConfig cfg;
 
 bool sta_connected = false;
 bool ap_active = false;
+bool mdns_started = false;
+volatile bool mdns_needs_restart = false;
 uint32_t reboot_at_ms = 0;
 
 float last_vbat = 0.0f;
@@ -443,6 +445,13 @@ function pickMus(s){
   if(s==="spotify"||s==="pandora")pickOut("pc");
   syncMusUi();
 }
+function openExternal(u){
+  if(!u)return;
+  let w=null;
+  try{w=window.open(u,"_blank");}catch(e){}
+  if(w){try{w.opener=null;}catch(e){}}
+  else{window.location.href=u;}
+}
 function pickBr(b,userClick=false){
   mbr=b;
   document.querySelectorAll("#mbrs button").forEach(el=>el.className=el.dataset.br===b?"on":"");
@@ -452,7 +461,7 @@ function pickBr(b,userClick=false){
   if(userClick){
     const msg=document.getElementById("nb-yt-msg");
     if(b){
-      window.open("https://music.youtube.com","_blank");
+      openExternal("https://music.youtube.com");
       msg.textContent="Opened music.youtube.com — sign in there if needed, then tap Next.";
     }else{
       msg.textContent="Using free YouTube without account login.";
@@ -567,7 +576,7 @@ async function startHubSpLogin(){
   try{
     const d=await fetchJsonTimeout(base+"/api/music/auth/spotify/start",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
     if(d.error){msg.textContent=d.error;return;}
-    if(d.auth_url)window.open(d.auth_url,"_blank");
+    if(d.auth_url)openExternal(d.auth_url);
     msg.textContent="";
   }catch(e){msg.textContent="Could not reach Companion Hub ("+base+"). Follow steps 1-3 above and tap Check Hub.";}
 }
@@ -844,15 +853,29 @@ async function setDeskClk(desk_clock){
 async function downloadBackup(){
   const msg=document.getElementById("bak-msg");
   try{
-    const res=await fetch("/api/backup");
-    const txt=await res.text();
-    const blob=new Blob([txt],{type:"application/json"});
     const a=document.createElement("a");
-    a.href=URL.createObjectURL(blob);
+    a.href="/api/backup?download=1";
     a.download="grace-backup.json";
+    document.body.appendChild(a);
     a.click();
+    a.remove();
     if(msg)msg.textContent="Backup downloaded!";
-  }catch(e){if(msg)msg.textContent="Backup failed.";}
+  }catch(e){
+    try{
+      const res=await fetch("/api/backup");
+      const txt=await res.text();
+      const blob=new Blob([txt],{type:"application/json"});
+      const url=URL.createObjectURL(blob);
+      const a=document.createElement("a");
+      a.href=url;
+      a.download="grace-backup.json";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(()=>URL.revokeObjectURL(url),1000);
+      if(msg)msg.textContent="Backup downloaded!";
+    }catch(e2){if(msg)msg.textContent="Backup failed.";}
+  }
 }
 async function restoreBackup(inp){
   const f=inp.files&&inp.files[0];if(!f)return;
@@ -975,11 +998,18 @@ void save_config_to_nvs() {
     }
 }
 
+void send_cors() {
+    server.sendHeader("X-Content-Type-Options", "nosniff");
+    server.sendHeader("Cache-Control", "no-store");
+}
+
 void handle_root() {
-    server.send_P(200, "text/html", PORTAL_HTML);
+    send_cors();
+    server.send_P(200, "text/html; charset=utf-8", PORTAL_HTML);
 }
 
 void handle_scan() {
+    send_cors();
     int n = WiFi.scanNetworks(false, false);
     JsonDocument doc;
     JsonArray arr = doc.to<JsonArray>();
@@ -1003,6 +1033,7 @@ void handle_scan() {
 }
 
 void handle_get_config() {
+    send_cors();
     JsonDocument doc;
     doc["wifi_ssid"]     = cfg.wifi_ssid;
     doc["wifi_pass_set"] = !cfg.wifi_pass.isEmpty();
@@ -1021,11 +1052,6 @@ void handle_get_config() {
     String out;
     serializeJson(doc, out);
     server.send(200, "application/json", out);
-}
-
-void send_cors() {
-    server.sendHeader("X-Content-Type-Options", "nosniff");
-    server.sendHeader("Cache-Control", "no-store");
 }
 
 bool is_valid_hex_color(const String& c) {
@@ -1184,6 +1210,9 @@ void handle_get_backup() {
 
     String out;
     serializeJson(doc, out);
+    if (server.hasArg("download") && server.arg("download") != "0") {
+        server.sendHeader("Content-Disposition", "attachment; filename=\"grace-backup.json\"");
+    }
     server.send(200, "application/json", out);
 }
 
@@ -1388,6 +1417,7 @@ void handle_face() {
 }
 
 void handle_chat() {
+    send_cors();
     JsonDocument doc;
     if (deserializeJson(doc, server.arg("plain")) || doc["prompt"].isNull()) {
         server.send(400, "application/json", "{\"error\":\"Missing prompt\"}");
@@ -1512,6 +1542,7 @@ void handle_post_cron() {
 }
 
 void handle_save() {
+    send_cors();
     if (grace_ota_is_busy()) {
         server.send(409, "application/json", "{\"ok\":false,\"error\":\"OTA in progress\"}");
         return;
@@ -1564,10 +1595,27 @@ void handle_save() {
     reboot_at_ms = millis() + 800;
 }
 
+void start_mdns() {
+    MDNS.end();
+    if (MDNS.begin("grace")) {
+        MDNS.addService("http", "tcp", 80);
+        mdns_started = true;
+        Serial.printf("[Grace] mDNS ready: http://grace.local (%s)\n",
+                      WiFi.localIP().toString().c_str());
+    } else {
+        mdns_started = false;
+        Serial.println("[Grace] mDNS start failed");
+    }
+}
+
 } // namespace
 
 void setup_portal_init() {
     load_config_from_nvs();
+
+    WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t) {
+        mdns_needs_restart = true;
+    }, ARDUINO_EVENT_WIFI_STA_GOT_IP);
 
     if (!cfg.wifi_ssid.isEmpty()) {
         WiFi.mode(WIFI_STA);
@@ -1587,8 +1635,8 @@ void setup_portal_init() {
         dns.start(53, "*", WiFi.softAPIP());
     } else {
         ap_active = false;
-        MDNS.begin("grace");
-        MDNS.addService("http", "tcp", 80);
+        mdns_needs_restart = false;
+        start_mdns();
     }
 
     server.on("/", HTTP_GET, handle_root);
@@ -1633,6 +1681,7 @@ void setup_portal_init() {
     server.on("/api/pair", HTTP_OPTIONS, handle_options);
     server.on("/api/save", HTTP_POST, handle_save);
     server.onNotFound([]() {
+        send_cors();
         if (ap_active) {
             server.sendHeader("Location", "http://192.168.4.1/", true);
             server.send(302, "text/plain", "");
@@ -1652,14 +1701,23 @@ void setup_portal_loop() {
             WiFi.mode(WIFI_STA);
             ap_active = false;
             sta_connected = true;
-            MDNS.begin("grace");
-            MDNS.addService("http", "tcp", 80);
+            mdns_needs_restart = false;
+            start_mdns();
             if (cfg.conn_mode == "relay" && !cfg.relay_host.isEmpty()) {
                 ws_client_init(cfg.relay_host.c_str(), cfg.relay_port, RELAY_PATH);
             }
             if (cfg.conn_mode == "direct" || grace_voice_is_hybrid_ready()) {
                 direct_ai_init();
             }
+        }
+    } else {
+        const bool live_sta = (WiFi.status() == WL_CONNECTED);
+        if (live_sta && (!sta_connected || mdns_needs_restart || !mdns_started)) {
+            sta_connected = true;
+            mdns_needs_restart = false;
+            start_mdns();
+        } else if (!live_sta && sta_connected) {
+            sta_connected = false;
         }
     }
     server.handleClient();
