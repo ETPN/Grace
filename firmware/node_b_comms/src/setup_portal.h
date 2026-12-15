@@ -23,5 +23,7 @@ void setup_portal_init();
 void setup_portal_loop();
 bool setup_portal_sta_connected();
 bool setup_portal_ap_active();
-const DeviceConfig& setup_portal_config();
+DeviceConfig setup_portal_config();
+bool setup_portal_is_direct_mode();
+bool setup_portal_has_api_key();
 void setup_portal_update_node_a_stat(const char* line);

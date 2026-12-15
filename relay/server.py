@@ -160,7 +160,7 @@ async def _default_grace_http(
         return None
     body_bytes = json.dumps(payload).encode("utf-8") if payload is not None else b""
     headers = [
-        f"{method} {path} HTTP/1.1",
+        f"{method} {path} HTTP/1.0",
         f"Host: {host}",
         "Connection: close",
     ]
@@ -489,12 +489,13 @@ class RelayServer:
         elif op == "stop":
             cmd = {"t": "cmd", "seq": self.next_seq(), "op": "stop"}
         elif op == "say":
-            text = " ".join(str(body.get("text", "")).splitlines()).strip()[:220]
+            text = " ".join(str(body.get("text", "")).splitlines()).strip()[:480]
             if not text:
                 raise ValueError("Text cannot be empty")
             cmd = {"t": "cmd", "seq": self.next_seq(), "op": "say", "text": text}
             if body.get("ms") is not None:
-                cmd["ms"] = max(1000, min(30000, int(body["ms"])))
+                ms_val = int(body["ms"])
+                cmd["ms"] = 0 if ms_val <= 0 else max(1000, min(30000, ms_val))
         else:
             raise ValueError(f"Unsupported command op: {op}")
 
@@ -892,7 +893,10 @@ async def run_server(host: str = "0.0.0.0", port: int = 8765, web_port: int = 80
 
     async def _http_poll_loop() -> None:
         if relay.grace_ip:
-            await relay.connect_grace(relay.grace_ip)
+            try:
+                await relay.connect_grace(relay.grace_ip)
+            except Exception as exc:
+                logger.warning("Startup Grace connect error: %s", exc)
         while True:
             await asyncio.sleep(2.5)
             try:

@@ -24,6 +24,27 @@ Preferences prefs;
 WebServer server(80);
 DNSServer dns;
 DeviceConfig cfg;
+SemaphoreHandle_t cfg_mutex = nullptr;
+volatile bool cfg_is_direct = false;
+volatile bool cfg_has_api_key = false;
+
+void ensure_cfg_mutex() {
+    if (!cfg_mutex) cfg_mutex = xSemaphoreCreateRecursiveMutex();
+}
+
+void lock_cfg() {
+    ensure_cfg_mutex();
+    if (cfg_mutex) xSemaphoreTakeRecursive(cfg_mutex, portMAX_DELAY);
+}
+
+void unlock_cfg() {
+    if (cfg_mutex) xSemaphoreGiveRecursive(cfg_mutex);
+}
+
+void sync_cfg_flags() {
+    cfg_is_direct = (cfg.conn_mode == "direct");
+    cfg_has_api_key = !cfg.ai_api_key.isEmpty();
+}
 
 bool sta_connected = false;
 bool ap_active = false;
@@ -48,7 +69,7 @@ const char PORTAL_HTML[] PROGMEM = R"rawliteral(<!DOCTYPE html>
 h1{margin:0;font-size:18px;display:flex;justify-content:space-between;align-items:center}
 h2{margin:0;font-size:17px;color:var(--fg)}
 .sub{font-size:12px;color:var(--m);margin:0}
-.r{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.r,.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .bw{display:flex;justify-content:space-between;align-items:center;gap:8px}
 button{cursor:pointer;border:1px solid var(--b);background:#1a2430;color:var(--fg);padding:8px 13px;border-radius:10px;font-size:13px}
 button.p{background:var(--a);color:#041016;border-color:transparent;font-weight:700}
@@ -506,7 +527,8 @@ function syncHubIp(v){
   if(hi&&hi.value!==v)hi.value=v;
 }
 function hubBase(){
-  const h=document.getElementById("rhost").value.trim();
+  let h=document.getElementById("rhost").value.trim().replace(/^https?:\/\//i,"").split("/")[0];
+  if(h.includes(":")&&!h.startsWith("["))h=h.split(":")[0];
   return h?"http://"+h+":8080":"";
 }
 async function fetchJsonTimeout(url,opts,ms=3000){
@@ -938,6 +960,7 @@ function uploadOta(){
 </html>)rawliteral";
 
 void load_config_from_nvs() {
+    lock_cfg();
     prefs.begin("wv_cfg", true);
     cfg.wifi_ssid   = prefs.getString("ssid", "");
     cfg.wifi_pass   = prefs.getString("pass", "");
@@ -970,9 +993,12 @@ void load_config_from_nvs() {
     if (cfg.conn_mode != "direct" && cfg.conn_mode != "relay") {
         cfg.conn_mode = "relay";
     }
+    sync_cfg_flags();
+    unlock_cfg();
 }
 
 void save_config_to_nvs() {
+    lock_cfg();
     prefs.begin("wv_cfg", false);
     prefs.putString("ssid", cfg.wifi_ssid);
     prefs.putString("pass", cfg.wifi_pass);
@@ -996,6 +1022,8 @@ void save_config_to_nvs() {
         prefs.putString("amod", cfg.ai_model);
         prefs.end();
     }
+    sync_cfg_flags();
+    unlock_cfg();
 }
 
 void send_cors() {
@@ -1034,21 +1062,22 @@ void handle_scan() {
 
 void handle_get_config() {
     send_cors();
+    DeviceConfig snap = setup_portal_config();
     JsonDocument doc;
-    doc["wifi_ssid"]     = cfg.wifi_ssid;
-    doc["wifi_pass_set"] = !cfg.wifi_pass.isEmpty();
-    doc["conn_mode"]     = cfg.conn_mode;
-    doc["relay_host"]    = cfg.relay_host;
-    doc["relay_port"]    = cfg.relay_port;
-    doc["ai_provider"]   = cfg.ai_provider;
-    doc["ai_base_url"]   = cfg.ai_base_url;
-    doc["ai_model"]      = cfg.ai_model;
-    doc["api_key_set"]   = !cfg.ai_api_key.isEmpty();
-    doc["eye_color"]     = cfg.eye_color;
-    doc["music_service"] = cfg.music_service;
-    doc["music_browser"] = cfg.music_browser;
-    doc["music_output"]  = cfg.music_output;
-    doc["radio_station"] = cfg.radio_station;
+    doc["wifi_ssid"]     = snap.wifi_ssid;
+    doc["wifi_pass_set"] = !snap.wifi_pass.isEmpty();
+    doc["conn_mode"]     = snap.conn_mode;
+    doc["relay_host"]    = snap.relay_host;
+    doc["relay_port"]    = snap.relay_port;
+    doc["ai_provider"]   = snap.ai_provider;
+    doc["ai_base_url"]   = snap.ai_base_url;
+    doc["ai_model"]      = snap.ai_model;
+    doc["api_key_set"]   = !snap.ai_api_key.isEmpty();
+    doc["eye_color"]     = snap.eye_color;
+    doc["music_service"] = snap.music_service;
+    doc["music_browser"] = snap.music_browser;
+    doc["music_output"]  = snap.music_output;
+    doc["radio_station"] = snap.radio_station;
     String out;
     serializeJson(doc, out);
     server.send(200, "application/json", out);
@@ -1075,8 +1104,10 @@ void handle_get_status() {
     doc["ap_mode"]      = ap_active;
     doc["sta_ok"]       = live_sta;
     doc["ip"]           = live_sta ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
+    lock_cfg();
     doc["ssid"]         = cfg.wifi_ssid;
     doc["conn_mode"]    = cfg.conn_mode;
+    unlock_cfg();
     doc["ws_connected"] = ws_client_is_connected();
     float rep_vbat = grace_power_get_vbat();
     doc["vbat"]         = roundf(rep_vbat * 100.0f) / 100.0f;
@@ -1182,7 +1213,9 @@ void handle_get_backup() {
     send_cors();
     JsonDocument doc;
     doc["version"] = 1;
+    lock_cfg();
     doc["eye_color"] = cfg.eye_color;
+    unlock_cfg();
     doc["reading_speed"] = grace_power_get_reading_speed();
     doc["desk_clock"] = grace_power_get_desk_clock();
     doc["tz"] = grace_cron_get_tz();
@@ -1226,8 +1259,10 @@ void handle_post_backup() {
 
     if (!doc["eye_color"].isNull()) {
         String col = doc["eye_color"].as<String>();
-        if (col.startsWith("#") && col.length() == 7) {
+        if (is_valid_hex_color(col)) {
+            lock_cfg();
             cfg.eye_color = col;
+            unlock_cfg();
             save_config_to_nvs();
             uart_send_color(col.c_str());
         }
@@ -1332,9 +1367,10 @@ void handle_ota_done() {
         server.send(200, "application/json", "{\"ok\":true}");
         reboot_at_ms = millis() + 800;
     } else {
+        String err = Update.errorString();
         Update.abort();
         uart_send_emote("sad", 3000);
-        server.send(500, "text/plain", Update.errorString());
+        server.send(500, "text/plain", err);
     }
 }
 
@@ -1395,18 +1431,21 @@ void handle_face() {
     }
     if (!doc["color"].isNull()) {
         String c = doc["color"].as<String>();
-        if (c.length() == 7 && c[0] == '#') {
+        if (is_valid_hex_color(c)) {
+            lock_cfg();
             cfg.eye_color = c;
             prefs.begin("wv_cfg", false);
             prefs.putString("color", cfg.eye_color);
             prefs.end();
 
-    if (cfg.ai_provider == "gemini" && cfg.ai_model == "gemini-2.5-flash") {
-        cfg.ai_model = "gemini-3.5-flash-lite";
-        prefs.begin("wv_cfg", false);
-        prefs.putString("amod", cfg.ai_model);
-        prefs.end();
-    }
+            if (cfg.ai_provider == "gemini" && cfg.ai_model == "gemini-2.5-flash") {
+                cfg.ai_model = "gemini-3.5-flash-lite";
+                prefs.begin("wv_cfg", false);
+                prefs.putString("amod", cfg.ai_model);
+                prefs.end();
+            }
+            sync_cfg_flags();
+            unlock_cfg();
             uart_send_color(c.c_str());
         }
     }
@@ -1423,7 +1462,10 @@ void handle_chat() {
         server.send(400, "application/json", "{\"error\":\"Missing prompt\"}");
         return;
     }
-    if ((WiFi.status() != WL_CONNECTED) || cfg.ai_api_key.isEmpty()) {
+    lock_cfg();
+    const bool missing_key = cfg.ai_api_key.isEmpty();
+    unlock_cfg();
+    if ((WiFi.status() != WL_CONNECTED) || missing_key) {
         server.send(400, "application/json", "{\"error\":\"Connect to Wi-Fi and add an AI API key first\"}");
         return;
     }
@@ -1462,16 +1504,18 @@ void handle_pair() {
         return;
     }
     uint16_t port = doc["relay_port"] | 8765;
+    lock_cfg();
     cfg.relay_host = host;
     cfg.relay_port = port;
     save_config_to_nvs();
+    unlock_cfg();
     if (WiFi.status() == WL_CONNECTED) {
-        ws_client_init(cfg.relay_host.c_str(), cfg.relay_port, RELAY_PATH);
+        ws_client_init(host.c_str(), port, RELAY_PATH);
     }
     JsonDocument res;
     res["ok"] = true;
-    res["relay_host"] = cfg.relay_host;
-    res["relay_port"] = cfg.relay_port;
+    res["relay_host"] = host;
+    res["relay_port"] = port;
     String out;
     serializeJson(res, out);
     server.send(200, "application/json", out);
@@ -1552,45 +1596,50 @@ void handle_save() {
         server.send(400, "application/json", "{\"ok\":false}");
         return;
     }
-    if (!doc["wifi_ssid"].isNull())  cfg.wifi_ssid   = doc["wifi_ssid"].as<String>();
-    if (!doc["wifi_pass"].isNull() && strlen(doc["wifi_pass"] | "") > 0) cfg.wifi_pass = doc["wifi_pass"].as<String>();
-    if (!doc["conn_mode"].isNull())  cfg.conn_mode   = doc["conn_mode"].as<String>();
-    if (!doc["relay_host"].isNull()) cfg.relay_host  = doc["relay_host"].as<String>();
+    lock_cfg();
+    DeviceConfig next = cfg;
+    if (!doc["wifi_ssid"].isNull())  next.wifi_ssid   = doc["wifi_ssid"].as<String>();
+    if (!doc["wifi_pass"].isNull() && strlen(doc["wifi_pass"] | "") > 0) next.wifi_pass = doc["wifi_pass"].as<String>();
+    if (!doc["conn_mode"].isNull())  next.conn_mode   = doc["conn_mode"].as<String>();
+    if (!doc["relay_host"].isNull()) next.relay_host  = doc["relay_host"].as<String>();
     if (!doc["relay_port"].isNull()) {
         uint16_t rp = doc["relay_port"].as<uint16_t>();
-        if (rp > 0) cfg.relay_port = rp;
+        if (rp > 0) next.relay_port = rp;
     }
-    if (!doc["ai_provider"].isNull())cfg.ai_provider = doc["ai_provider"].as<String>();
-    String prev_base_url = cfg.ai_base_url;
+    if (!doc["ai_provider"].isNull())next.ai_provider = doc["ai_provider"].as<String>();
+    String prev_base_url = next.ai_base_url;
     if (!doc["ai_base_url"].isNull()) {
         String burl = doc["ai_base_url"].as<String>();
         burl.trim();
         if (burl.isEmpty() || burl.startsWith("https://") || burl.startsWith("http://")) {
-            cfg.ai_base_url = burl;
+            next.ai_base_url = burl;
         }
     }
-    if (!doc["ai_model"].isNull())   cfg.ai_model    = doc["ai_model"].as<String>();
+    if (!doc["ai_model"].isNull())   next.ai_model    = doc["ai_model"].as<String>();
     const char* new_key = doc["ai_api_key"] | "";
     if (strlen(new_key) > 0) {
-        cfg.ai_api_key = String(new_key);
-    } else if (cfg.ai_base_url != prev_base_url) {
+        next.ai_api_key = String(new_key);
+    } else if (next.ai_base_url != prev_base_url) {
         // Clear stored API key if endpoint URL changed without supplying a new key
-        cfg.ai_api_key = "";
+        next.ai_api_key = "";
     }
     if (!doc["eye_color"].isNull()) {
         String ec = doc["eye_color"].as<String>();
-        if (is_valid_hex_color(ec)) cfg.eye_color = ec;
+        if (is_valid_hex_color(ec)) next.eye_color = ec;
     }
-    if (!doc["music_service"].isNull()) cfg.music_service = doc["music_service"].as<String>();
-    if (!doc["music_browser"].isNull()) cfg.music_browser = doc["music_browser"].as<String>();
-    if (!doc["music_output"].isNull())  cfg.music_output  = doc["music_output"].as<String>();
-    if (!doc["radio_station"].isNull()) cfg.radio_station = doc["radio_station"].as<String>();
+    if (!doc["music_service"].isNull()) next.music_service = doc["music_service"].as<String>();
+    if (!doc["music_browser"].isNull()) next.music_browser = doc["music_browser"].as<String>();
+    if (!doc["music_output"].isNull())  next.music_output  = doc["music_output"].as<String>();
+    if (!doc["radio_station"].isNull()) next.radio_station = doc["radio_station"].as<String>();
 
     if (grace_ota_is_busy()) {
+        unlock_cfg();
         server.send(409, "application/json", "{\"ok\":false,\"error\":\"OTA in progress\"}");
         return;
     }
+    cfg = next;
     save_config_to_nvs();
+    unlock_cfg();
     server.send(200, "application/json", "{\"ok\":true}");
     reboot_at_ms = millis() + 800;
 }
@@ -1611,6 +1660,7 @@ void start_mdns() {
 } // namespace
 
 void setup_portal_init() {
+    ensure_cfg_mutex();
     load_config_from_nvs();
 
     WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t) {
@@ -1695,19 +1745,27 @@ void setup_portal_init() {
 void setup_portal_loop() {
     if (ap_active) {
         dns.processNextRequest();
-        if (!cfg.wifi_ssid.isEmpty() && WiFi.status() == WL_CONNECTED) {
-            dns.stop();
-            WiFi.softAPdisconnect(true);
-            WiFi.mode(WIFI_STA);
-            ap_active = false;
-            sta_connected = true;
-            mdns_needs_restart = false;
-            start_mdns();
-            if (cfg.conn_mode == "relay" && !cfg.relay_host.isEmpty()) {
-                ws_client_init(cfg.relay_host.c_str(), cfg.relay_port, RELAY_PATH);
-            }
-            if (cfg.conn_mode == "direct" || grace_voice_is_hybrid_ready()) {
-                direct_ai_init();
+        if (WiFi.status() == WL_CONNECTED) {
+            lock_cfg();
+            const bool has_ssid = !cfg.wifi_ssid.isEmpty();
+            const String cmode = cfg.conn_mode;
+            const String rhost = cfg.relay_host;
+            const uint16_t rport = cfg.relay_port;
+            unlock_cfg();
+            if (has_ssid) {
+                dns.stop();
+                WiFi.softAPdisconnect(true);
+                WiFi.mode(WIFI_STA);
+                ap_active = false;
+                sta_connected = true;
+                mdns_needs_restart = false;
+                start_mdns();
+                if (cmode == "relay" && !rhost.isEmpty()) {
+                    ws_client_init(rhost.c_str(), rport, RELAY_PATH);
+                }
+                if (cmode == "direct" || grace_voice_is_hybrid_ready()) {
+                    direct_ai_init();
+                }
             }
         }
     } else {
@@ -1728,7 +1786,15 @@ void setup_portal_loop() {
 
 bool setup_portal_sta_connected() { return (WiFi.status() == WL_CONNECTED); }
 bool setup_portal_ap_active() { return ap_active; }
-const DeviceConfig& setup_portal_config() { return cfg; }
+DeviceConfig setup_portal_config() {
+    lock_cfg();
+    DeviceConfig copy = cfg;
+    unlock_cfg();
+    return copy;
+}
+
+bool setup_portal_is_direct_mode() { return cfg_is_direct; }
+bool setup_portal_has_api_key() { return cfg_has_api_key; }
 
 void setup_portal_update_node_a_stat(const char* line) {
     JsonDocument doc;

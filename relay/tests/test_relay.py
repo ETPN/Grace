@@ -191,12 +191,23 @@ def test_openai_realtime_message_parser() -> None:
     )
     assert audio_evt == AudioChunkEvent(data=pcm)
 
-    tool_evt = parse_realtime_message(
+    assert parse_realtime_message(
         {
             "type": "response.function_call_arguments.done",
             "call_id": "call_1",
-            "name": "move_treads",
             "arguments": '{"left": 100, "right": 100, "duration_ms": 500}',
+        }
+    ) is None
+
+    tool_evt = parse_realtime_message(
+        {
+            "type": "response.output_item.done",
+            "item": {
+                "type": "function_call",
+                "call_id": "call_1",
+                "name": "move_treads",
+                "arguments": '{"left": 100, "right": 100, "duration_ms": 500}',
+            },
         }
     )
     assert tool_evt == ToolCallEvent(
@@ -204,6 +215,43 @@ def test_openai_realtime_message_parser() -> None:
         name="move_treads",
         args={"left": 100, "right": 100, "duration_ms": 500},
     )
+
+
+@pytest.mark.asyncio
+async def test_gemini_live_provider_multi_turn_and_say_480() -> None:
+    from types import SimpleNamespace
+    from providers.gemini_live import GeminiLiveProvider
+    from providers.base import AudioChunkEvent
+
+    class FakeSession:
+        def __init__(self) -> None:
+            self.turns = [
+                [SimpleNamespace(server_content=SimpleNamespace(model_turn=SimpleNamespace(parts=[SimpleNamespace(inline_data=SimpleNamespace(data=b"t1"))])), tool_call=None)],
+                [SimpleNamespace(server_content=SimpleNamespace(model_turn=SimpleNamespace(parts=[SimpleNamespace(inline_data=SimpleNamespace(data=b"t2"))])), tool_call=None)],
+                [],
+            ]
+
+        async def receive(self):
+            items = self.turns.pop(0) if self.turns else []
+            for item in items:
+                yield item
+
+    prov = GeminiLiveProvider(FakeSession())
+    events = [evt async for evt in prov.receive_events()]
+    assert events == [AudioChunkEvent(data=b"t1"), AudioChunkEvent(data=b"t2")]
+
+    relay = RelayServer()
+    sent: list[str] = []
+
+    class DummyWs:
+        async def send(self, msg: str) -> None:
+            sent.append(msg)
+
+    relay.active_websocket = DummyWs()
+    res = await relay.dispatch_command({"op": "say", "text": "a" * 300, "ms": 0})
+    assert res["cmd"]["text"] == "a" * 300
+    assert res["cmd"]["ms"] == 0
+    assert len(sent) == 1
 
 
 @pytest.mark.asyncio

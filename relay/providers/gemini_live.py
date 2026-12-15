@@ -60,24 +60,29 @@ class GeminiLiveProvider:
         )
 
     async def receive_events(self) -> AsyncIterator[ProviderEvent]:
-        async for response in self._session.receive():
-            server_content = getattr(response, "server_content", None)
-            if server_content is not None:
-                model_turn = getattr(server_content, "model_turn", None)
-                if model_turn is not None:
-                    for part in getattr(model_turn, "parts", []) or []:
-                        inline = getattr(part, "inline_data", None)
-                        if inline is not None and getattr(inline, "data", None):
-                            yield AudioChunkEvent(data=inline.data)
+        while True:
+            had_turn_data = False
+            async for response in self._session.receive():
+                had_turn_data = True
+                server_content = getattr(response, "server_content", None)
+                if server_content is not None:
+                    model_turn = getattr(server_content, "model_turn", None)
+                    if model_turn is not None:
+                        for part in getattr(model_turn, "parts", []) or []:
+                            inline = getattr(part, "inline_data", None)
+                            if inline is not None and getattr(inline, "data", None):
+                                yield AudioChunkEvent(data=inline.data)
 
-            tool_call = getattr(response, "tool_call", None)
-            if tool_call is not None:
-                for fc in getattr(tool_call, "function_calls", []) or []:
-                    yield ToolCallEvent(
-                        call_id=getattr(fc, "id", "") or "",
-                        name=getattr(fc, "name", ""),
-                        args=dict(getattr(fc, "args", None) or {}),
-                    )
+                tool_call = getattr(response, "tool_call", None)
+                if tool_call is not None:
+                    for fc in getattr(tool_call, "function_calls", []) or []:
+                        yield ToolCallEvent(
+                            call_id=getattr(fc, "id", "") or "",
+                            name=getattr(fc, "name", ""),
+                            args=dict(getattr(fc, "args", None) or {}),
+                        )
+            if not had_turn_data:
+                break
 
 
 @asynccontextmanager

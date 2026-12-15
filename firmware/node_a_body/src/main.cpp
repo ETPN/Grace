@@ -43,7 +43,7 @@ void task_pet_bt(void* param) {
         if (mode == RobotMode::OFFLINE_PET && !uart_ota_is_active()) {
             // Sleepy (critical low battery or idle > 2 min) or Hungry (<20% LiPo)
             float cell_v = (vbat > 5.0f) ? (vbat * 0.5f) : vbat;
-            uint32_t idle_elapsed = (now >= last_interact) ? (now - last_interact) : 0U;
+            uint32_t idle_elapsed = now - last_interact;
             if ((vbat > 1.0f && vbat < LOW_BATTERY_V) ||
                 (idle_elapsed > IDLE_SLEEPY_MS)) {
                 eyes_set_mood(EyeMood::SLEEPY, 2000);

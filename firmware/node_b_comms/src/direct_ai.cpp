@@ -610,6 +610,9 @@ void direct_ai_handle_event(const char* json_line) {
     if (deserializeJson(doc, json_line) != DeserializationError::Ok) return;
     const char* ev = doc["ev"] | doc["event"] | "";
     if (strcmp(ev, "PETTED") == 0 || strcmp(ev, "wake") == 0) {
+        if (grace_voice_is_busy()) {
+            return;
+        }
         if (grace_voice_is_hybrid_ready() && grace_voice_trigger_listen()) {
             return;
         }

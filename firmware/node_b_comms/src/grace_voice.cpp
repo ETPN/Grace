@@ -241,10 +241,9 @@ bool grace_voice_is_busy() {
 }
 
 bool grace_voice_is_hybrid_ready() {
-    const DeviceConfig& cfg = setup_portal_config();
     if (ws_client_is_connected()) return false;
-    if (WiFi.status() != WL_CONNECTED || cfg.ai_api_key.isEmpty()) return false;
-    return (cfg.conn_mode == "direct") || hybrid_enabled;
+    if (WiFi.status() != WL_CONNECTED || !setup_portal_has_api_key()) return false;
+    return setup_portal_is_direct_mode() || hybrid_enabled;
 }
 
 bool grace_voice_trigger_listen() {
@@ -279,13 +278,13 @@ void grace_voice_feed_pcm(const int16_t* samples, size_t count) {
 
     uint32_t rms = chunk_rms(samples, count);
     bool just_triggered_vad = false;
-    const DeviceConfig& vcfg = setup_portal_config();
+    const bool is_direct = setup_portal_is_direct_mode();
     const bool net_and_key_ready = (WiFi.status() == WL_CONNECTED) &&
-                                   !vcfg.ai_api_key.isEmpty();
+                                   setup_portal_has_api_key();
 
     portENTER_CRITICAL(&vox_mux);
     if (voice_state == VoiceState::IDLE) {
-        if (vad_enabled && (hybrid_enabled || vcfg.conn_mode == "direct") && net_and_key_ready) {
+        if (vad_enabled && (hybrid_enabled || is_direct) && net_and_key_ready) {
             if (rms > 1400U) {
                 vad_hits++;
                 if (vad_hits >= 3) {

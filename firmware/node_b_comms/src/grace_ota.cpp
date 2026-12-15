@@ -16,7 +16,7 @@
 #include <mbedtls/sha256.h>
 
 #ifndef FW_VERSION
-#define FW_VERSION "0.2.3"
+#define FW_VERSION "0.2.4"
 #endif
 #ifndef FW_TARGET
 #define FW_TARGET "esp32s3_node_b"

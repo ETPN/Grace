@@ -63,7 +63,7 @@ lv_disp_draw_buf_t draw_buf;
 lv_color_t buf1[DISP_W * 20];
 lv_disp_t* main_disp = nullptr;
 
-constexpr uint8_t BL_LEDC_CH = 0;
+constexpr uint8_t BL_LEDC_CH = 4;
 volatile uint8_t target_bl_pct = 90;
 uint8_t applied_bl_pct = 100;
 volatile uint32_t target_frame_delay_ms = 16;

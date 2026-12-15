@@ -603,7 +603,7 @@ void eyes_update() {
     }
 
     // Periodic expressive glances in calm moods
-    if (now >= next_saccade_ms) {
+    if (static_cast<int32_t>(now - next_saccade_ms) >= 0) {
         if (display_mood == EyeMood::NEUTRAL && !is_bored) {
             uint32_t roll = esp_random() % 100U;
             if (roll < 55U) {
@@ -633,7 +633,7 @@ void eyes_update() {
     }
 
     // Periodic natural blink (with occasional double-blink)
-    if (!blinking && now >= next_blink_ms) {
+    if (!blinking && static_cast<int32_t>(now - next_blink_ms) >= 0) {
         blinking = true;
         blink_start_ms = now;
         if (double_blink_pending) {

@@ -156,12 +156,18 @@ void apply_battery_reading(float vbat, const char* src) {
 #endif
 
 float sample_local_vbat() {
-    pinMode(VBAT_ADC_PIN, INPUT_PULLDOWN);
-    delayMicroseconds(250);
-    uint32_t mv_pd = analogReadMilliVolts(VBAT_ADC_PIN);
-    pinMode(VBAT_ADC_PIN, INPUT);
-    delayMicroseconds(250);
-    if (mv_pd < 500U) {
+    static bool vbat_probed = false;
+    static bool vbat_present = false;
+    if (!vbat_probed) {
+        pinMode(VBAT_ADC_PIN, INPUT_PULLDOWN);
+        delayMicroseconds(250);
+        uint32_t mv_pd = analogReadMilliVolts(VBAT_ADC_PIN);
+        pinMode(VBAT_ADC_PIN, INPUT);
+        vTaskDelay(pdMS_TO_TICKS(15));
+        vbat_present = (mv_pd >= 500U);
+        vbat_probed = true;
+    }
+    if (!vbat_present) {
         return 0.0f;
     }
 
@@ -171,6 +177,8 @@ float sample_local_vbat() {
     }
     float raw_v = (static_cast<float>(sum_mv) / 8000.0f) * static_cast<float>(VBAT_DIVIDER_RATIO);
     if (raw_v < 2.60f || raw_v > 9.00f) {
+        vbat_probed = false;
+        vbat_present = false;
         return 0.0f;
     }
     if (last_vbat_seen > 0.5f && vbat_source == "local") {

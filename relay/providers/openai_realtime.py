@@ -38,7 +38,29 @@ def parse_realtime_message(raw_msg: dict[str, Any]) -> ProviderEvent | None:
                 return None
         return None
 
+    if msg_type == "response.output_item.done":
+        item = raw_msg.get("item")
+        if isinstance(item, dict) and item.get("type") == "function_call":
+            name = str(item.get("name") or "").strip()
+            if not name:
+                return None
+            raw_args = item.get("arguments", "{}")
+            try:
+                parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+                args = dict(parsed_args) if isinstance(parsed_args, dict) else {}
+            except (json.JSONDecodeError, TypeError, ValueError):
+                args = {}
+            return ToolCallEvent(
+                call_id=str(item.get("call_id") or ""),
+                name=name,
+                args=args,
+            )
+        return None
+
     if msg_type == "response.function_call_arguments.done":
+        name = str(raw_msg.get("name") or "").strip()
+        if not name:
+            return None
         raw_args = raw_msg.get("arguments", "{}")
         try:
             parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
@@ -46,8 +68,8 @@ def parse_realtime_message(raw_msg: dict[str, Any]) -> ProviderEvent | None:
         except (json.JSONDecodeError, TypeError, ValueError):
             args = {}
         return ToolCallEvent(
-            call_id=str(raw_msg.get("call_id", "")),
-            name=str(raw_msg.get("name", "")),
+            call_id=str(raw_msg.get("call_id") or ""),
+            name=name,
             args=args,
         )
 
@@ -65,6 +87,7 @@ class OpenAIRealtimeProvider:
 
     def __init__(self, ws: Any) -> None:
         self._ws = ws
+        self._seen_call_ids: set[str] = set()
 
     async def initialize_session(self) -> None:
         await self._ws.send(
@@ -135,8 +158,14 @@ class OpenAIRealtimeProvider:
                 data = json.loads(raw)
             except json.JSONDecodeError:
                 continue
+            if data.get("type") == "response.done":
+                self._seen_call_ids.clear()
             evt = parse_realtime_message(data)
             if evt is not None:
+                if isinstance(evt, ToolCallEvent) and evt.call_id:
+                    if evt.call_id in self._seen_call_ids:
+                        continue
+                    self._seen_call_ids.add(evt.call_id)
                 yield evt
 
 

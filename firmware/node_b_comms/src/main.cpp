@@ -93,7 +93,7 @@ void task_uart_rx(void* param) {
                     setup_portal_update_node_a_stat(uart_rx_buf);
                     if (ws_client_is_connected()) {
                         ws_send_text_line(uart_rx_buf);
-                    } else if (setup_portal_config().conn_mode == "direct" || grace_voice_is_hybrid_ready()) {
+                    } else if (setup_portal_is_direct_mode() || grace_voice_is_hybrid_ready()) {
                         direct_ai_handle_event(uart_rx_buf);
                     }
                 }

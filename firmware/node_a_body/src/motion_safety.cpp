@@ -31,8 +31,16 @@ constexpr uint8_t SERVO_PWM_BITS = 14;
 constexpr uint8_t CH_VIBE   = 5;
 constexpr uint8_t CH_BUZZER = 6;
 
-portMUX_TYPE drive_mux = portMUX_INITIALIZER_UNLOCKED;
+SemaphoreHandle_t drive_mutex = nullptr;
 portMUX_TYPE cliff_isr_mux = portMUX_INITIALIZER_UNLOCKED;
+
+inline void lock_drive() {
+    if (drive_mutex) xSemaphoreTake(drive_mutex, portMAX_DELAY);
+}
+
+inline void unlock_drive() {
+    if (drive_mutex) xSemaphoreGive(drive_mutex);
+}
 volatile bool g_safety_override_fast = false;
 int cur_left_cmd = 0;
 int cur_right_cmd = 0;
@@ -193,6 +201,9 @@ bool read_pet_touched() {
 } // namespace
 
 void motion_safety_init() {
+    if (!drive_mutex) {
+        drive_mutex = xSemaphoreCreateMutex();
+    }
 #if MOBILITY_ENABLED
     pinMode(PIN_MOTOR_AIN1, OUTPUT);
     pinMode(PIN_MOTOR_AIN2, OUTPUT);
@@ -292,9 +303,9 @@ bool motion_drive(int left, int right, uint32_t ms) {
     if (ms > MAX_DRIVE_MS) ms = MAX_DRIVE_MS;
 
 #if MOBILITY_ENABLED
-    portENTER_CRITICAL(&drive_mux);
+    lock_drive();
     if (g_safety_override_fast || uart_ota_is_active()) {
-        portEXIT_CRITICAL(&drive_mux);
+        unlock_drive();
         return false;
     }
     cur_left_cmd = left;
@@ -303,7 +314,7 @@ bool motion_drive(int left, int right, uint32_t ms) {
     if (drive_stop_at_ms == 0) drive_stop_at_ms = 1;
     apply_motor_channel(PIN_MOTOR_AIN1, PIN_MOTOR_AIN2, CH_PWMA, left);
     apply_motor_channel(PIN_MOTOR_BIN1, PIN_MOTOR_BIN2, CH_PWMB, right);
-    portEXIT_CRITICAL(&drive_mux);
+    unlock_drive();
 #else
     (void)left;
     (void)right;
@@ -313,13 +324,13 @@ bool motion_drive(int left, int right, uint32_t ms) {
 }
 
 void motion_stop() {
-    portENTER_CRITICAL(&drive_mux);
+    lock_drive();
     cur_left_cmd = 0;
     cur_right_cmd = 0;
     drive_stop_at_ms = 0;
     apply_motor_channel(PIN_MOTOR_AIN1, PIN_MOTOR_AIN2, CH_PWMA, 0);
     apply_motor_channel(PIN_MOTOR_BIN1, PIN_MOTOR_BIN2, CH_PWMB, 0);
-    portEXIT_CRITICAL(&drive_mux);
+    unlock_drive();
 }
 
 void motion_set_head(int deg) {
@@ -356,12 +367,12 @@ void feedback_chirp(EyeMood mood) {
         case EyeMood::SLEEPY:    f1 = 680;  f2 = 460;  break;
         default:                 f1 = 1000; f2 = 1350; break;
     }
-    portENTER_CRITICAL(&drive_mux);
+    lock_drive();
     chirp_step = 1;
     chirp_f2 = f2;
     chirp_next_ms = millis() + 45U;
     ledcWriteTone(CH_BUZZER, f1);
-    portEXIT_CRITICAL(&drive_mux);
+    unlock_drive();
 #else
     (void)mood;
 #endif
@@ -370,18 +381,22 @@ void feedback_chirp(EyeMood mood) {
 void feedback_purr(uint32_t ms) {
 #if !MOBILITY_ENABLED && TINKERBLOCK_PURR_ENABLED
     if (ms > 2000) ms = 2000;
-    portENTER_CRITICAL(&drive_mux);
+    lock_drive();
     purr_stop_at_ms = millis() + ms;
     if (purr_stop_at_ms == 0) purr_stop_at_ms = 1;
     ledcWrite(CH_VIBE, 145);
-    portEXIT_CRITICAL(&drive_mux);
+    unlock_drive();
 #else
     (void)ms;
 #endif
 }
 
 uint16_t sensor_read_tk57_raw() {
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+    return 0;
+#else
     return static_cast<uint16_t>(analogRead(PIN_CLIFF_FL));
+#endif
 }
 
 void task_safety(void* param) {
@@ -396,8 +411,8 @@ void task_safety(void* param) {
     for (;;) {
         uint32_t now = millis();
 
-        // Enforce drive & purr duration timeouts atomically inside drive_mux
-        portENTER_CRITICAL(&drive_mux);
+        // Enforce drive & purr duration timeouts atomically inside drive_mutex
+        lock_drive();
         int driving_l = cur_left_cmd;
         int driving_r = cur_right_cmd;
         if (drive_stop_at_ms > 0 && static_cast<int32_t>(now - drive_stop_at_ms) >= 0) {
@@ -413,9 +428,9 @@ void task_safety(void* param) {
             ledcWrite(CH_VIBE, 0);
         }
 #endif
-        portEXIT_CRITICAL(&drive_mux);
+        unlock_drive();
 #if !MOBILITY_ENABLED && TINKERBLOCK_BUZZER_ENABLED
-        portENTER_CRITICAL(&drive_mux);
+        lock_drive();
         if (chirp_step == 1 && static_cast<int32_t>(now - chirp_next_ms) >= 0) {
             chirp_step = 2;
             chirp_next_ms = now + 55U;
@@ -424,7 +439,7 @@ void task_safety(void* param) {
             chirp_step = 0;
             ledcWriteTone(CH_BUZZER, 0);
         }
-        portEXIT_CRITICAL(&drive_mux);
+        unlock_drive();
 #endif
 
         // Read cliff sensors + atomic ISR latch
@@ -443,14 +458,14 @@ void task_safety(void* param) {
             bool was_forward = (driving_l > 0 || driving_r > 0);
             bool entering_safety = !prev_safety;
 
-            portENTER_CRITICAL(&drive_mux);
+            lock_drive();
             g_safety_override_fast = true;
             cur_left_cmd = 0;
             cur_right_cmd = 0;
             drive_stop_at_ms = 0;
             apply_motor_channel(PIN_MOTOR_AIN1, PIN_MOTOR_AIN2, CH_PWMA, 0);
             apply_motor_channel(PIN_MOTOR_BIN1, PIN_MOTOR_BIN2, CH_PWMB, 0);
-            portEXIT_CRITICAL(&drive_mux);
+            unlock_drive();
 
             if (xSemaphoreTake(g_state.mutex, pdMS_TO_TICKS(5)) == pdTRUE) {
                 g_state.safety_override = true;
@@ -472,10 +487,10 @@ void task_safety(void* param) {
                     if ((read_cliff_mask_now() & 0x0C) != 0 || read_mpu6050_tilt_deg() > TILT_PICKUP_DEG || uart_ota_is_active()) {
                         break;
                     }
-                    portENTER_CRITICAL(&drive_mux);
+                    lock_drive();
                     apply_motor_channel(PIN_MOTOR_AIN1, PIN_MOTOR_AIN2, CH_PWMA, -140);
                     apply_motor_channel(PIN_MOTOR_BIN1, PIN_MOTOR_BIN2, CH_PWMB, -140);
-                    portEXIT_CRITICAL(&drive_mux);
+                    unlock_drive();
                     vTaskDelay(pdMS_TO_TICKS(10));
                 }
                 motion_stop();
@@ -508,13 +523,13 @@ void task_safety(void* param) {
                         g_state.safety_override = false;
                         g_state.cliff_mask = 0;
                         g_state.picked_up = false;
-                        uint32_t hb_elapsed = (hb_now >= g_state.last_net_hb_ms) ? (hb_now - g_state.last_net_hb_ms) : 0U;
+                        uint32_t hb_elapsed = hb_now - g_state.last_net_hb_ms;
                         bool online = g_state.net_online && (hb_elapsed < HEARTBEAT_TIMEOUT_MS);
                         g_state.mode = online ? RobotMode::ONLINE_AGENT : RobotMode::OFFLINE_PET;
                         xSemaphoreGive(g_state.mutex);
-                        portENTER_CRITICAL(&drive_mux);
+                        lock_drive();
                         g_safety_override_fast = false;
-                        portEXIT_CRITICAL(&drive_mux);
+                        unlock_drive();
                         prev_safety = false;
                     }
                 }
