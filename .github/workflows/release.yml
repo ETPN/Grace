@@ -18,6 +18,17 @@ jobs:
   test-relay:
     runs-on: ubuntu-latest
     steps:
+      - name: Validate tag (workflow_dispatch)
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [[ ! "$INPUT_TAG" =~ ^[vV][0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag: $INPUT_TAG" >&2
+            exit 1
+          fi
+
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
@@ -37,11 +48,6 @@ jobs:
     needs: test-relay
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
-
       - name: Determine & validate release tag
         id: meta
         shell: bash
@@ -67,6 +73,11 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && steps.meta.outputs.tag || github.ref }}
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -100,7 +111,8 @@ jobs:
             --version "${{ steps.meta.outputs.version }}" \
             --tag "${{ steps.meta.outputs.tag }}" \
             --repo "${{ github.repository }}" \
-            --dist-dir dist
+            --dist-dir dist \
+            --require-all
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2

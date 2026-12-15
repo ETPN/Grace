@@ -12,6 +12,8 @@
 #include <HTTPClient.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 #include <mbedtls/base64.h>
 
 namespace {
@@ -19,6 +21,18 @@ namespace {
 constexpr int MAX_TOOL_TURNS = 4;
 constexpr uint32_t DIRECT_HB_INTERVAL_MS = 2000;
 uint32_t last_direct_hb_ms = 0;
+bool turn_mood_set = false;
+SemaphoreHandle_t direct_ai_mutex = nullptr;
+
+struct ScopedDirectAiLock {
+    ScopedDirectAiLock() {
+        if (!direct_ai_mutex) direct_ai_mutex = xSemaphoreCreateMutex();
+        if (direct_ai_mutex) xSemaphoreTake(direct_ai_mutex, portMAX_DELAY);
+    }
+    ~ScopedDirectAiLock() {
+        if (direct_ai_mutex) xSemaphoreGive(direct_ai_mutex);
+    }
+};
 
 struct ToolDef {
     const char* name;
@@ -133,6 +147,7 @@ String execute_local_tool(const String& name, JsonObjectConst args) {
         String color = args["color"] | "";
         uint32_t dur = args["duration_ms"] | 4000;
         uart_send_emote(mood.c_str(), dur);
+        turn_mood_set = true;
         if (color.length() == 7 && color[0] == '#') {
             uart_send_color(color.c_str());
         }
@@ -242,6 +257,7 @@ String apply_inline_mood_and_clean(String text) {
             mood.toLowerCase();
             if (mood.length() > 0) {
                 uart_send_emote(mood.c_str(), 4000);
+                turn_mood_set = true;
             }
             text = text.substring(end_idx + 1);
             text.trim();
@@ -252,11 +268,18 @@ String apply_inline_mood_and_clean(String text) {
 
 bool https_post_json(const String& url, const char* auth_header_name, const String& auth_header_val,
                      bool is_anthropic, const String& payload, int& out_code, String& out_body) {
-    WiFiClientSecure client;
-    client.setCACert(kGraceRootCAs);
+    WiFiClient plain_client;
+    WiFiClientSecure sec_client;
     HTTPClient http;
     http.setTimeout(20000);
-    if (!http.begin(client, url)) {
+    bool begun = false;
+    if (url.startsWith("https://")) {
+        sec_client.setCACert(kGraceRootCAs);
+        begun = http.begin(sec_client, url);
+    } else {
+        begun = http.begin(plain_client, url);
+    }
+    if (!begun) {
         out_code = -1;
         out_body = "HTTP begin failed";
         return false;
@@ -468,12 +491,19 @@ String transcribe_openai_whisper(const DeviceConfig& cfg, const uint8_t* wav, si
     memcpy(body + head.length(), wav, wav_len);
     memcpy(body + head.length() + wav_len, tail.c_str(), tail.length());
 
-    WiFiClientSecure client;
-    client.setCACert(kGraceRootCAs);
+    WiFiClient plain_client;
+    WiFiClientSecure sec_client;
     HTTPClient http;
     http.setTimeout(25000);
+    bool begun = false;
+    if (url.startsWith("https://")) {
+        sec_client.setCACert(kGraceRootCAs);
+        begun = http.begin(sec_client, url);
+    } else {
+        begun = http.begin(plain_client, url);
+    }
     String transcript;
-    if (http.begin(client, url)) {
+    if (begun) {
         String ctype = "multipart/form-data; boundary=";
         ctype += boundary;
         http.addHeader("Content-Type", ctype);
@@ -528,6 +558,7 @@ String post_openai_compat_audio(const DeviceConfig& cfg, const uint8_t* wav, siz
 }  // namespace
 
 void direct_ai_init() {
+    if (!direct_ai_mutex) direct_ai_mutex = xSemaphoreCreateMutex();
     last_direct_hb_ms = 0;
 }
 
@@ -543,6 +574,7 @@ void direct_ai_loop() {
 }
 
 String direct_ai_prompt(const char* text) {
+    ScopedDirectAiLock ai_lock;
     const auto& cfg = setup_portal_config();
     if (WiFi.status() != WL_CONNECTED) {
         String err = "I'm not connected to Wi-Fi yet.";
@@ -555,6 +587,7 @@ String direct_ai_prompt(const char* text) {
         return err;
     }
 
+    turn_mood_set = false;
     uart_send_emote("curious", 5000);
     String reply;
     if (cfg.ai_provider == "anthropic") {
@@ -563,12 +596,15 @@ String direct_ai_prompt(const char* text) {
         reply = post_openai_compat(cfg, String(text));
     }
 
-    uart_send_emote("speaking", 4000);
+    if (!turn_mood_set) {
+        uart_send_emote("speaking", 4000);
+    }
     uart_send_say(reply.c_str(), 0);
     return reply;
 }
 
 String direct_ai_prompt_audio(const uint8_t* wav_bytes, size_t wav_len) {
+    ScopedDirectAiLock ai_lock;
     const auto& cfg = setup_portal_config();
     if (WiFi.status() != WL_CONNECTED) {
         String err = "I'm not connected to Wi-Fi yet.";
@@ -584,6 +620,7 @@ String direct_ai_prompt_audio(const uint8_t* wav_bytes, size_t wav_len) {
         return "";
     }
 
+    turn_mood_set = false;
     uart_send_emote("curious", 5000);
     String reply;
     if (cfg.ai_provider == "openai") {
@@ -599,7 +636,9 @@ String direct_ai_prompt_audio(const uint8_t* wav_bytes, size_t wav_len) {
         reply = post_openai_compat_audio(cfg, wav_bytes, wav_len);
     }
 
-    uart_send_emote("speaking", 5000);
+    if (!turn_mood_set) {
+        uart_send_emote("speaking", 5000);
+    }
     uart_send_say(reply.c_str(), 0);
     return reply;
 }

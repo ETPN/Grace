@@ -54,27 +54,44 @@ goto :after_sync
 
 :after_sync
 
-set "PY_CMD="
+set "PY_EXE="
+set "PY_ARGS="
 py -3 -c "import sys" >nul 2>&1
-if %errorlevel%==0 set "PY_CMD=py -3"
-if "%PY_CMD%"=="" (
+if not errorlevel 1 (
+    set "PY_EXE=py"
+    set "PY_ARGS=-3"
+)
+if not defined PY_EXE (
     python -c "import sys" >nul 2>&1
-    if not errorlevel 1 set "PY_CMD=python"
+    if not errorlevel 1 set "PY_EXE=python"
 )
 
-if "%PY_CMD%"=="" (
+if not defined PY_EXE (
     echo ========================================================
     echo   Python 3 is required. Installing automatically...
     echo ========================================================
     where winget >nul 2>&1
     if not errorlevel 1 (
         winget install -e --id Python.Python.3.12 --accept-package-agreements --accept-source-agreements
-        py -3 -c "import sys" >nul 2>&1
-        if not errorlevel 1 set "PY_CMD=py -3"
     )
 )
 
-if "%PY_CMD%"=="" (
+if not defined PY_EXE (
+    py -3 -c "import sys" >nul 2>&1
+    if not errorlevel 1 (
+        set "PY_EXE=py"
+        set "PY_ARGS=-3"
+    )
+)
+if not defined PY_EXE if exist "%LOCALAPPDATA%\Programs\Python\Launcher\py.exe" (
+    set "PY_EXE=%LOCALAPPDATA%\Programs\Python\Launcher\py.exe"
+    set "PY_ARGS=-3"
+)
+if not defined PY_EXE if exist "%LOCALAPPDATA%\Programs\Python\Python312\python.exe" (
+    set "PY_EXE=%LOCALAPPDATA%\Programs\Python\Python312\python.exe"
+)
+
+if not defined PY_EXE (
     echo.
     echo [ERROR] Python 3 was not found. Please install it from https://www.python.org/downloads/
     echo         ^(Check "Add python.exe to PATH"^) and then run this file again.
@@ -84,7 +101,7 @@ if "%PY_CMD%"=="" (
 
 if not exist "%APP_DIR%\.venv\Scripts\python.exe" (
     echo [######......] 50%%  Creating local Python environment...
-    %PY_CMD% -m venv "%APP_DIR%\.venv"
+    "%PY_EXE%" %PY_ARGS% -m venv "%APP_DIR%\.venv"
     if errorlevel 1 (
         echo [ERROR] Failed to create virtual environment in "%APP_DIR%\.venv".
         pause
@@ -92,7 +109,13 @@ if not exist "%APP_DIR%\.venv\Scripts\python.exe" (
     )
 )
 
-if not exist "%APP_DIR%\.venv\.grace_deps_ok" (
+set "REQ_HASH="
+for /f "usebackq delims=" %%h in (`powershell -NoProfile -Command "try { (Get-FileHash -LiteralPath '%APP_DIR%\relay\requirements.txt' -Algorithm SHA256).Hash } catch {}" 2^>nul`) do set "REQ_HASH=%%h"
+if not defined REQ_HASH set "REQ_HASH=fallback"
+set "CUR_HASH="
+if exist "%APP_DIR%\.venv\.grace_deps_ok" set /p CUR_HASH=<"%APP_DIR%\.venv\.grace_deps_ok"
+
+if /i not "%CUR_HASH%"=="%REQ_HASH%" (
     echo [#########...] 75%%  Installing packages ^(one-time setup^)...
     "%APP_DIR%\.venv\Scripts\python.exe" -m pip install --disable-pip-version-check --progress-bar on -r "%APP_DIR%\relay\requirements.txt"
     if errorlevel 1 (
@@ -100,7 +123,7 @@ if not exist "%APP_DIR%\.venv\.grace_deps_ok" (
         pause
         exit /b 1
     )
-    echo ok>"%APP_DIR%\.venv\.grace_deps_ok"
+    >"%APP_DIR%\.venv\.grace_deps_ok" echo %REQ_HASH%
 )
 
 echo ========================================================

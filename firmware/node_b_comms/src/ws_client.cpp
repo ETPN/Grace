@@ -8,11 +8,14 @@
 #include <WebSocketsClient.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
+#include <freertos/ringbuf.h>
 
 namespace {
 
 WebSocketsClient ws;
 SemaphoreHandle_t ws_mutex = nullptr;
+RingbufHandle_t spk_rb = nullptr;
+TaskHandle_t spk_task = nullptr;
 volatile bool ws_enabled = false;
 volatile bool ws_connected = false;
 uint32_t last_net_hb_ms = 0;
@@ -25,6 +28,25 @@ void ensure_ws_mutex() {
         ws_mutex = xSemaphoreCreateRecursiveMutex();
     }
 }
+
+#if !defined(AUDIO_ENABLED) || AUDIO_ENABLED
+void task_ws_speaker(void* param) {
+    (void)param;
+    for (;;) {
+        if (!spk_rb) {
+            vTaskDelay(pdMS_TO_TICKS(50));
+            continue;
+        }
+        size_t item_sz = 0;
+        uint8_t* item = static_cast<uint8_t*>(
+            xRingbufferReceiveUpTo(spk_rb, &item_sz, pdMS_TO_TICKS(100), 960));
+        if (item && item_sz > 0) {
+            audio_write_speaker_all(item, item_sz & ~static_cast<size_t>(1));
+            vRingbufferReturnItem(spk_rb, item);
+        }
+    }
+}
+#endif
 
 void on_ws_event(WStype_t type, uint8_t* payload, size_t length) {
     switch (type) {
@@ -47,7 +69,10 @@ void on_ws_event(WStype_t type, uint8_t* payload, size_t length) {
 
         case WStype_BIN:
             if (length > 1 && payload[0] == WS_FRAME_PCM) {
-                audio_write_speaker(payload + 1, length - 1);
+                size_t even_len = (length - 1) & ~static_cast<size_t>(1);
+                if (even_len > 0 && spk_rb) {
+                    xRingbufferSend(spk_rb, payload + 1, even_len, 0);
+                }
             }
             break;
 
@@ -57,6 +82,18 @@ void on_ws_event(WStype_t type, uint8_t* payload, size_t length) {
 }
 
 } // namespace
+
+void ws_client_init_mutex() {
+    ensure_ws_mutex();
+#if !defined(AUDIO_ENABLED) || AUDIO_ENABLED
+    if (!spk_rb) {
+        spk_rb = xRingbufferCreate(16384, RINGBUF_TYPE_BYTEBUF);
+    }
+    if (!spk_task && spk_rb) {
+        xTaskCreatePinnedToCore(task_ws_speaker, "task_ws_spk", 3072, nullptr, 2, &spk_task, 1);
+    }
+#endif
+}
 
 void ws_client_init(const char* host, uint16_t port, const char* path) {
     ensure_ws_mutex();
@@ -107,6 +144,10 @@ bool ws_send_pcm_frame(const int16_t* samples, size_t sample_count) {
     if (sample_count > MIC_CHUNK_SAMPLES) sample_count = MIC_CHUNK_SAMPLES;
     ensure_ws_mutex();
     if (!ws_mutex || xSemaphoreTakeRecursive(ws_mutex, pdMS_TO_TICKS(20)) != pdTRUE) return false;
+    if (!ws_client_is_connected()) {
+        xSemaphoreGiveRecursive(ws_mutex);
+        return false;
+    }
     tx_pcm_buf[0] = WS_FRAME_PCM;
     memcpy(tx_pcm_buf + 1, samples, sample_count * sizeof(int16_t));
     bool ok = ws.sendBIN(tx_pcm_buf, 1 + sample_count * sizeof(int16_t));
@@ -126,7 +167,9 @@ bool ws_send_jpeg_frame(const uint8_t* jpeg, size_t len) {
     ensure_ws_mutex();
     bool ok = false;
     if (ws_mutex && xSemaphoreTakeRecursive(ws_mutex, pdMS_TO_TICKS(20)) == pdTRUE) {
-        ok = ws.sendBIN(frame, 1 + len);
+        if (ws_client_is_connected()) {
+            ok = ws.sendBIN(frame, 1 + len);
+        }
         xSemaphoreGiveRecursive(ws_mutex);
     }
     free(frame);
@@ -137,7 +180,10 @@ bool ws_send_text_line(const char* line) {
     if (!ws_client_is_connected() || !line) return false;
     ensure_ws_mutex();
     if (!ws_mutex || xSemaphoreTakeRecursive(ws_mutex, pdMS_TO_TICKS(20)) != pdTRUE) return false;
-    bool ok = ws.sendTXT(line);
+    bool ok = false;
+    if (ws_client_is_connected()) {
+        ok = ws.sendTXT(line);
+    }
     xSemaphoreGiveRecursive(ws_mutex);
     return ok;
 }

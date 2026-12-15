@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import array
 import base64
 import json
+import logging
 import os
+import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -24,6 +27,44 @@ from .base import (
 )
 
 DEFAULT_REALTIME_MODEL = "gpt-4o-realtime-preview"
+logger = logging.getLogger("grace.openai_realtime")
+
+
+def upsample_16k_to_24k(
+    pcm_16k: bytes,
+    prev_sample: int | None = None,
+) -> tuple[bytes, int | None]:
+    """Upsample 16 kHz mono s16le PCM to 24 kHz (2:3 linear interpolation)."""
+    even_len = len(pcm_16k) & ~1
+    if even_len == 0:
+        return b"", prev_sample
+    inp = array.array("h")
+    inp.frombytes(pcm_16k[:even_len])
+    if sys.byteorder != "little":
+        inp.byteswap()
+
+    out = array.array("h")
+    prev = inp[0] if prev_sample is None else prev_sample
+    for idx in range(0, len(inp), 2):
+        s0 = inp[idx]
+        if idx + 1 < len(inp):
+            s1 = inp[idx + 1]
+            # 2 input samples @ 16k -> 3 output samples @ 24k (phase 0, 2/3, 4/3)
+            o0 = s0
+            o1 = (s0 + 2 * s1) // 3
+            # Midpoint between s1 and next sample (or s1 if at end)
+            s2 = inp[idx + 2] if (idx + 2) < len(inp) else s1
+            o2 = (2 * s1 + s2) // 3
+            out.extend((o0, o1, o2))
+            prev = s1
+        else:
+            out.append((prev + s0) // 2)
+            out.append(s0)
+            prev = s0
+
+    if sys.byteorder != "little":
+        out.byteswap()
+    return out.tobytes(), prev
 
 
 def parse_realtime_message(raw_msg: dict[str, Any]) -> ProviderEvent | None:
@@ -79,6 +120,12 @@ def parse_realtime_message(raw_msg: dict[str, Any]) -> ProviderEvent | None:
             return TextReplyEvent(text=str(text))
         return None
 
+    if msg_type in ("response.audio_transcript.done", "response.output_audio_transcript.done"):
+        transcript = raw_msg.get("transcript", "")
+        if transcript:
+            return TextReplyEvent(text=str(transcript))
+        return None
+
     return None
 
 
@@ -88,6 +135,9 @@ class OpenAIRealtimeProvider:
     def __init__(self, ws: Any) -> None:
         self._ws = ws
         self._seen_call_ids: set[str] = set()
+        self._buffered_tools: list[ToolCallEvent] = []
+        self._pending_tool_ids: set[str] = set()
+        self._prev_pcm_sample: int | None = None
 
     async def initialize_session(self) -> None:
         await self._ws.send(
@@ -105,11 +155,14 @@ class OpenAIRealtimeProvider:
         )
 
     async def send_audio(self, pcm_16k: bytes) -> None:
+        pcm_24k, self._prev_pcm_sample = upsample_16k_to_24k(pcm_16k, self._prev_pcm_sample)
+        if not pcm_24k:
+            return
         await self._ws.send(
             json.dumps(
                 {
                     "type": "input_audio_buffer.append",
-                    "audio": base64.b64encode(pcm_16k).decode("ascii"),
+                    "audio": base64.b64encode(pcm_24k).decode("ascii"),
                 }
             )
         )
@@ -148,7 +201,9 @@ class OpenAIRealtimeProvider:
                 }
             )
         )
-        await self._ws.send(json.dumps({"type": "response.create"}))
+        self._pending_tool_ids.discard(call_id)
+        if not self._pending_tool_ids:
+            await self._ws.send(json.dumps({"type": "response.create"}))
 
     async def receive_events(self) -> AsyncIterator[ProviderEvent]:
         async for raw in self._ws:
@@ -158,15 +213,37 @@ class OpenAIRealtimeProvider:
                 data = json.loads(raw)
             except json.JSONDecodeError:
                 continue
-            if data.get("type") == "response.done":
+            if not isinstance(data, dict):
+                continue
+            msg_type = data.get("type")
+            if msg_type == "error":
+                logger.warning("OpenAI Realtime error: %s", data.get("error", data))
+                continue
+            if msg_type == "response.done":
                 self._seen_call_ids.clear()
+                if self._buffered_tools:
+                    pending = list(self._buffered_tools)
+                    self._buffered_tools.clear()
+                    self._pending_tool_ids.update(t.call_id for t in pending if t.call_id)
+                    for tool_evt in pending:
+                        yield tool_evt
+                continue
             evt = parse_realtime_message(data)
             if evt is not None:
-                if isinstance(evt, ToolCallEvent) and evt.call_id:
-                    if evt.call_id in self._seen_call_ids:
-                        continue
-                    self._seen_call_ids.add(evt.call_id)
+                if isinstance(evt, ToolCallEvent):
+                    if evt.call_id:
+                        if evt.call_id in self._seen_call_ids:
+                            continue
+                        self._seen_call_ids.add(evt.call_id)
+                    self._buffered_tools.append(evt)
+                    continue
                 yield evt
+        if self._buffered_tools:
+            pending = list(self._buffered_tools)
+            self._buffered_tools.clear()
+            self._pending_tool_ids.update(t.call_id for t in pending if t.call_id)
+            for tool_evt in pending:
+                yield tool_evt
 
 
 @asynccontextmanager

@@ -351,9 +351,12 @@ def translate_tool_call(
         return [cmd]
 
     if name == "move_treads":
-        left = _clamp(args.get("left", 0), SPEED_MIN, SPEED_MAX)
-        right = _clamp(args.get("right", 0), SPEED_MIN, SPEED_MAX)
-        ms = _clamp(args.get("duration_ms", 200), DRIVE_MS_MIN, DRIVE_MS_MAX)
+        raw_left = args.get("left")
+        raw_right = args.get("right")
+        raw_ms = args.get("duration_ms")
+        left = _clamp(0 if raw_left is None else raw_left, SPEED_MIN, SPEED_MAX)
+        right = _clamp(0 if raw_right is None else raw_right, SPEED_MIN, SPEED_MAX)
+        ms = _clamp(200 if raw_ms is None else raw_ms, DRIVE_MS_MIN, DRIVE_MS_MAX)
         return [
             {
                 "t": "cmd",

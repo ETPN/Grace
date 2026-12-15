@@ -23,8 +23,9 @@ constexpr size_t MAX_REC_SAMPLES = 96000; // 6.0s @ 16 kHz
 
 enum class VoiceState : uint8_t {
     IDLE = 0,
-    LISTENING = 1,
-    PROCESSING = 2
+    STARTING = 1,
+    LISTENING = 2,
+    PROCESSING = 3
 };
 
 portMUX_TYPE vox_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -36,6 +37,9 @@ uint8_t vad_hits = 0;
 bool speech_seen = false;
 bool pending_start_chime = false;
 uint32_t last_turn_ms = 0;
+uint32_t vad_ignore_until_ms = 0;
+bool vad_cooldown_active = false;
+TaskHandle_t voice_worker_task = nullptr;
 
 bool hybrid_enabled = true;
 bool tts_enabled = true;
@@ -137,11 +141,18 @@ bool speak_openai_tts(const DeviceConfig& cfg, const String& text) {
     String body;
     serializeJson(req, body);
 
-    WiFiClientSecure client;
-    client.setCACert(kGraceRootCAs);
+    WiFiClient plain_client;
+    WiFiClientSecure sec_client;
     HTTPClient http;
     http.setTimeout(20000);
-    if (!http.begin(client, url)) return false;
+    bool begun = false;
+    if (url.startsWith("https://")) {
+        sec_client.setCACert(kGraceRootCAs);
+        begun = http.begin(sec_client, url);
+    } else {
+        begun = http.begin(plain_client, url);
+    }
+    if (!begun) return false;
     http.addHeader("Content-Type", "application/json");
     http.addHeader("Authorization", "Bearer " + cfg.ai_api_key);
     int code = http.POST(body);
@@ -230,6 +241,79 @@ void grace_voice_init() {
         wav_buf = static_cast<uint8_t*>(ps_malloc(total_bytes));
         if (!wav_buf) wav_buf = static_cast<uint8_t*>(malloc(total_bytes));
     }
+    if (!voice_worker_task) {
+        xTaskCreatePinnedToCore(
+            [](void*) {
+                for (;;) {
+                    if (ws_client_is_connected()) {
+                        portENTER_CRITICAL(&vox_mux);
+                        if (voice_state == VoiceState::STARTING || voice_state == VoiceState::LISTENING) {
+                            voice_state = VoiceState::IDLE;
+                            rec_samples = 0;
+                            silence_chunks = 0;
+                            vad_hits = 0;
+                            pending_start_chime = false;
+                        }
+                        portEXIT_CRITICAL(&vox_mux);
+                    }
+
+                    bool do_start_chime = false;
+                    bool do_process = false;
+                    size_t samples_snap = 0;
+
+                    portENTER_CRITICAL(&vox_mux);
+                    if (voice_state == VoiceState::STARTING && pending_start_chime) {
+                        pending_start_chime = false;
+                        do_start_chime = true;
+                    } else if (voice_state == VoiceState::PROCESSING) {
+                        do_process = true;
+                        samples_snap = rec_samples;
+                    }
+                    portEXIT_CRITICAL(&vox_mux);
+
+                    if (do_start_chime) {
+                        audio_play_chime(true);
+                        vTaskDelay(pdMS_TO_TICKS(180));
+                        const bool ws_up = ws_client_is_connected();
+                        portENTER_CRITICAL(&vox_mux);
+                        if (voice_state == VoiceState::STARTING) {
+                            voice_state = ws_up ? VoiceState::IDLE : VoiceState::LISTENING;
+                        }
+                        portEXIT_CRITICAL(&vox_mux);
+                    } else if (do_process) {
+                        audio_play_chime(false);
+                        uint32_t t0 = millis();
+                        const uint32_t pcm_bytes = static_cast<uint32_t>(samples_snap * sizeof(int16_t));
+                        if (wav_buf && pcm_bytes > 0) {
+                            write_wav_header(wav_buf, pcm_bytes);
+                            String reply = direct_ai_prompt_audio(wav_buf, WAV_HEADER_BYTES + pcm_bytes);
+                            if (tts_enabled && audio_hw_available() && !ws_client_is_connected() &&
+                                reply.length() > 0 && !reply.startsWith("Sorry,")) {
+                                grace_voice_speak(reply);
+                            }
+                        }
+                        last_turn_ms = millis() - t0;
+
+                        portENTER_CRITICAL(&vox_mux);
+                        voice_state = VoiceState::IDLE;
+                        rec_samples = 0;
+                        silence_chunks = 0;
+                        vad_hits = 0;
+                        vad_ignore_until_ms = millis() + 350U;
+                        vad_cooldown_active = true;
+                        portEXIT_CRITICAL(&vox_mux);
+                    } else {
+                        vTaskDelay(pdMS_TO_TICKS(20));
+                    }
+                }
+            },
+            "task_voice",
+            16384,
+            nullptr,
+            1,
+            &voice_worker_task,
+            0);
+    }
 #endif
 }
 
@@ -255,7 +339,7 @@ bool grace_voice_trigger_listen() {
     bool started = false;
     portENTER_CRITICAL(&vox_mux);
     if (voice_state == VoiceState::IDLE) {
-        voice_state = VoiceState::LISTENING;
+        voice_state = VoiceState::STARTING;
         rec_samples = 0;
         silence_chunks = 0;
         vad_hits = 0;
@@ -282,23 +366,30 @@ void grace_voice_feed_pcm(const int16_t* samples, size_t count) {
     const bool net_and_key_ready = (WiFi.status() == WL_CONNECTED) &&
                                    setup_portal_has_api_key();
 
+    const uint32_t now_ms = millis();
     portENTER_CRITICAL(&vox_mux);
     if (voice_state == VoiceState::IDLE) {
-        if (vad_enabled && (hybrid_enabled || is_direct) && net_and_key_ready) {
+        if (vad_cooldown_active && static_cast<int32_t>(now_ms - vad_ignore_until_ms) >= 0) {
+            vad_cooldown_active = false;
+        }
+        if (vad_enabled && (hybrid_enabled || is_direct) && net_and_key_ready &&
+            !vad_cooldown_active) {
             if (rms > 1400U) {
                 vad_hits++;
                 if (vad_hits >= 3) {
-                    voice_state = VoiceState::LISTENING;
+                    voice_state = VoiceState::STARTING;
                     rec_samples = 0;
                     silence_chunks = 0;
                     vad_hits = 0;
-                    speech_seen = true;
+                    speech_seen = false;
                     pending_start_chime = true;
                     just_triggered_vad = true;
                 }
             } else {
                 vad_hits = 0;
             }
+        } else {
+            vad_hits = 0;
         }
     }
 
@@ -339,45 +430,6 @@ void grace_voice_feed_pcm(const int16_t* samples, size_t count) {
 
 void grace_voice_loop() {
     if (!initialized) grace_voice_init();
-
-    bool do_start_chime = false;
-    bool do_process = false;
-    size_t samples_snap = 0;
-
-    portENTER_CRITICAL(&vox_mux);
-    if (pending_start_chime) {
-        pending_start_chime = false;
-        do_start_chime = true;
-    }
-    if (voice_state == VoiceState::PROCESSING) {
-        do_process = true;
-        samples_snap = rec_samples;
-    }
-    portEXIT_CRITICAL(&vox_mux);
-
-    if (do_start_chime) {
-        audio_play_chime(true);
-    }
-
-    if (!do_process) return;
-
-    audio_play_chime(false);
-    uint32_t t0 = millis();
-    const uint32_t pcm_bytes = static_cast<uint32_t>(samples_snap * sizeof(int16_t));
-    if (wav_buf && pcm_bytes > 0) {
-        write_wav_header(wav_buf, pcm_bytes);
-        String reply = direct_ai_prompt_audio(wav_buf, WAV_HEADER_BYTES + pcm_bytes);
-        if (tts_enabled && audio_hw_available() && reply.length() > 0 && !reply.startsWith("Sorry,")) {
-            grace_voice_speak(reply);
-        }
-    }
-    last_turn_ms = millis() - t0;
-
-    portENTER_CRITICAL(&vox_mux);
-    voice_state = VoiceState::IDLE;
-    rec_samples = 0;
-    silence_chunks = 0;
-    portEXIT_CRITICAL(&vox_mux);
 }
 
 bool grace_voice_speak(const String& text) {
@@ -421,7 +473,7 @@ String grace_voice_status_json() {
 
     const char* st = "idle";
     portENTER_CRITICAL(&vox_mux);
-    if (voice_state == VoiceState::LISTENING) st = "listening";
+    if (voice_state == VoiceState::STARTING || voice_state == VoiceState::LISTENING) st = "listening";
     else if (voice_state == VoiceState::PROCESSING) st = "processing";
     portEXIT_CRITICAL(&vox_mux);
 

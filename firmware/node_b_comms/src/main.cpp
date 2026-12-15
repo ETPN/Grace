@@ -82,27 +82,30 @@ void task_net_loop(void* param) {
 
 void task_uart_rx(void* param) {
     (void)param;
+    bool uart_rx_overflow = false;
     for (;;) {
         while (Serial1.available() > 0) {
             int c = Serial1.read();
             if (c < 0) break;
             if (c == '\n') {
-                uart_rx_buf[uart_rx_len] = '\0';
-                if (uart_rx_len > 0) {
-                    grace_ota_on_uart_line(uart_rx_buf);
-                    setup_portal_update_node_a_stat(uart_rx_buf);
-                    if (ws_client_is_connected()) {
-                        ws_send_text_line(uart_rx_buf);
-                    } else if (setup_portal_is_direct_mode() || grace_voice_is_hybrid_ready()) {
-                        direct_ai_handle_event(uart_rx_buf);
+                if (!uart_rx_overflow && uart_rx_len > 0) {
+                    uart_rx_buf[uart_rx_len] = '\0';
+                    if (!grace_ota_on_uart_line(uart_rx_buf)) {
+                        setup_portal_update_node_a_stat(uart_rx_buf);
+                        if (ws_client_is_connected()) {
+                            ws_send_text_line(uart_rx_buf);
+                        } else if (setup_portal_is_direct_mode() || grace_voice_is_hybrid_ready()) {
+                            direct_ai_handle_event(uart_rx_buf);
+                        }
                     }
                 }
                 uart_rx_len = 0;
-            } else if (c != '\r') {
+                uart_rx_overflow = false;
+            } else if (c != '\r' && !uart_rx_overflow) {
                 if (uart_rx_len < sizeof(uart_rx_buf) - 1) {
                     uart_rx_buf[uart_rx_len++] = static_cast<char>(c);
                 } else {
-                    uart_rx_len = 0;
+                    uart_rx_overflow = true;
                 }
             }
         }
@@ -128,12 +131,14 @@ void setup() {
     Serial.println("[Grace] Local eyes ready");
 #endif
     setup_portal_init();
+    ws_client_init_mutex();
     grace_ota_init();
     grace_power_init();
     grace_voice_init();
     sys_perf_init();
     grace_memory_init();
     grace_cron_init();
+    direct_ai_init();
     Serial.printf("[Grace] Portal ready (STA=%d, IP=%s)\n",
                   setup_portal_sta_connected() ? 1 : 0,
                   setup_portal_sta_connected() ? WiFi.localIP().toString().c_str() : WiFi.softAPIP().toString().c_str());

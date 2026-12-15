@@ -2,6 +2,8 @@
 
 #include <ArduinoJson.h>
 #include <Preferences.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 #include <vector>
 
 namespace {
@@ -19,6 +21,17 @@ struct MemoryEntry {
 
 std::vector<MemoryEntry> memories;
 bool initialized = false;
+SemaphoreHandle_t mem_mutex = nullptr;
+
+struct ScopedMemLock {
+    ScopedMemLock() {
+        if (!mem_mutex) mem_mutex = xSemaphoreCreateRecursiveMutex();
+        if (mem_mutex) xSemaphoreTakeRecursive(mem_mutex, portMAX_DELAY);
+    }
+    ~ScopedMemLock() {
+        if (mem_mutex) xSemaphoreGiveRecursive(mem_mutex);
+    }
+};
 
 String sanitize_key(const String& raw) {
     String out;
@@ -47,13 +60,17 @@ String sanitize_value(const String& raw) {
     out.replace("\r", " ");
     out.replace("\n", " ");
     if (out.length() > MAX_VAL_LEN) {
-        out = out.substring(0, MAX_VAL_LEN);
+        size_t cut = MAX_VAL_LEN;
+        while (cut > 0 && (static_cast<uint8_t>(out[cut]) & 0xC0U) == 0x80U) {
+            cut--;
+        }
+        out = out.substring(0, cut);
         out.trim();
     }
     return out;
 }
 
-void save_to_nvs() {
+bool save_to_nvs() {
     JsonDocument doc;
     JsonArray arr = doc.to<JsonArray>();
     for (const auto& entry : memories) {
@@ -63,17 +80,23 @@ void save_to_nvs() {
     }
     String json;
     serializeJson(doc, json);
+    if (json.length() > 3800U) {
+        return false;
+    }
 
     Preferences prefs;
-    if (prefs.begin(MEM_NAMESPACE, false)) {
-        prefs.putString(MEM_KEY_ITEMS, json);
-        prefs.end();
+    if (!prefs.begin(MEM_NAMESPACE, false)) {
+        return false;
     }
+    size_t written = prefs.putString(MEM_KEY_ITEMS, json);
+    prefs.end();
+    return written > 0;
 }
 
 }  // namespace
 
 void grace_memory_init() {
+    ScopedMemLock lock;
     if (initialized) return;
     initialized = true;
     memories.clear();
@@ -98,11 +121,13 @@ void grace_memory_init() {
 }
 
 bool grace_memory_set(const String& key, const String& value) {
+    ScopedMemLock lock;
     grace_memory_init();
     String k = sanitize_key(key);
     String v = sanitize_value(value);
     if (k.length() == 0 || v.length() == 0) return false;
 
+    std::vector<MemoryEntry> backup = memories;
     for (size_t i = 0; i < memories.size(); ++i) {
         if (memories[i].key == k) {
             memories.erase(memories.begin() + static_cast<ptrdiff_t>(i));
@@ -113,11 +138,15 @@ bool grace_memory_set(const String& key, const String& value) {
         memories.erase(memories.begin());
     }
     memories.push_back({k, v});
-    save_to_nvs();
+    if (!save_to_nvs()) {
+        memories = std::move(backup);
+        return false;
+    }
     return true;
 }
 
 bool grace_memory_delete(const String& key) {
+    ScopedMemLock lock;
     grace_memory_init();
     String k = sanitize_key(key);
     if (k.length() == 0) return false;
@@ -132,12 +161,14 @@ bool grace_memory_delete(const String& key) {
 }
 
 void grace_memory_clear() {
+    ScopedMemLock lock;
     grace_memory_init();
     memories.clear();
     save_to_nvs();
 }
 
 String grace_memory_list_json() {
+    ScopedMemLock lock;
     grace_memory_init();
     JsonDocument doc;
     JsonArray arr = doc["memories"].to<JsonArray>();
@@ -152,6 +183,7 @@ String grace_memory_list_json() {
 }
 
 String grace_memory_prompt_block() {
+    ScopedMemLock lock;
     grace_memory_init();
     if (memories.empty()) return "";
     String out = "Saved user memories:\n";

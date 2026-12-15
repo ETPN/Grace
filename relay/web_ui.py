@@ -697,7 +697,11 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         setup_complete: true
       };
       if (key) payload.api_key = key;
-      await api("/api/config", payload);
+      const res = await api("/api/config", payload);
+      if (res.error) {
+        document.getElementById("cfg-msg").textContent = res.error;
+        return;
+      }
       document.getElementById("cfg-key").value = "";
       document.getElementById("cfg-msg").textContent = "Saved!";
       await loadConfig();
@@ -733,9 +737,11 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 
       const svc = (c.music_service && (c.setup_complete || c.music_service !== "auto")) ? c.music_service : "ytmusic";
       pickMusicCard(svc);
-      pickBrowser(c.music_cookies_browser || "chrome");
+      pickBrowser(c.music_cookies_browser != null ? c.music_cookies_browser : "chrome");
       pickWizOutput(c.music_default_output || "robot");
-      document.getElementById("mus-src").value = c.music_service || "auto";
+      const musSel = document.getElementById("mus-src");
+      const wantSrc = c.music_service || "auto";
+      musSel.value = Array.from(musSel.options).some(o => o.value === wantSrc) ? wantSrc : "auto";
       renderMusicAuth(c.music_auth || {});
       renderWakeWord(c.wake_word || {});
       return c;
@@ -810,19 +816,28 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         return;
       }
       document.getElementById("auth-msg").textContent = "";
-      renderMusicAuth({ ytmusic_connected: false, ytmusic_pending_code: res.user_code, ytmusic_verification_url: res.verification_url });
+      renderMusicAuth({
+        ytmusic_connected: false,
+        ytmusic_pending_code: res.user_code,
+        ytmusic_verification_url: res.verification_url,
+        spotify_connected: spSignedIn
+      });
       if (ytPollTimer) clearInterval(ytPollTimer);
       ytPollTimer = setInterval(async () => {
-        const p = await api("/api/music/auth/ytmusic/poll", {});
-        if (p.status === "connected") {
-          clearInterval(ytPollTimer); ytPollTimer = null;
-          renderMusicAuth({ ytmusic_connected: true });
-          refreshStatus();
-        } else if (p.status === "error") {
-          clearInterval(ytPollTimer); ytPollTimer = null;
-          document.getElementById("auth-msg").textContent = p.error || "Sign-in cancelled";
-          renderMusicAuth({ ytmusic_connected: false });
-        }
+        try {
+          const p = await api("/api/music/auth/ytmusic/poll", {});
+          if (p.status === "connected") {
+            clearInterval(ytPollTimer); ytPollTimer = null;
+            const st = await api("/api/music/auth/status");
+            renderMusicAuth(st);
+            refreshStatus();
+          } else if (p.status === "error" || p.status === "idle" || p.status === "expired") {
+            clearInterval(ytPollTimer); ytPollTimer = null;
+            document.getElementById("auth-msg").textContent = p.error || "Sign-in cancelled or expired";
+            const st = await api("/api/music/auth/status");
+            renderMusicAuth(st);
+          }
+        } catch (_) {}
       }, Math.max(2000, (res.interval || 5) * 1000));
     }
 
@@ -1196,14 +1211,26 @@ async def _handle_http_client(
         query_params = urllib.parse.parse_qs(query_str)
 
         content_length = 0
+        seen_content_length = False
         content_type = ""
+        host_hdr = ""
+        origin_hdr = ""
         for line in lines[1:]:
             if ":" in line:
                 k, v = line.split(":", 1)
                 kl = k.strip().lower()
                 if kl == "content-type":
                     content_type = v.strip().lower()
+                elif kl == "host":
+                    host_hdr = v.strip().lower()
+                elif kl == "origin":
+                    origin_hdr = v.strip().lower()
                 elif kl == "content-length":
+                    if seen_content_length:
+                        writer.write(_json_response(400, "Bad Request", {"error": "Duplicate Content-Length"}))
+                        await writer.drain()
+                        return
+                    seen_content_length = True
                     try:
                         content_length = int(v.strip())
                     except ValueError:
@@ -1218,6 +1245,37 @@ async def _handle_http_client(
                         writer.write(_json_response(413, "Payload Too Large", {"error": "Payload too large"}))
                         await writer.drain()
                         return
+
+        sockname = writer.get_extra_info("sockname")
+        bind_ip = sockname[0] if isinstance(sockname, tuple) and sockname else ""
+        if bind_ip in ("127.0.0.1", "::1", "localhost") and host_hdr:
+            try:
+                parsed_h = urllib.parse.urlparse(f"http://{host_hdr}")
+                hname = (parsed_h.hostname or "").lower()
+            except ValueError:
+                writer.write(_json_response(400, "Bad Request", {"error": "Malformed Host header"}))
+                await writer.drain()
+                return
+            if hname not in ("127.0.0.1", "localhost", "::1"):
+                writer.write(_json_response(403, "Forbidden", {"error": "Invalid Host header"}))
+                await writer.drain()
+                return
+
+        if method == "POST" and origin_hdr:
+            if origin_hdr == "null":
+                writer.write(_json_response(403, "Forbidden", {"error": "Cross-origin POST rejected"}))
+                await writer.drain()
+                return
+            try:
+                orig_netloc = urllib.parse.urlparse(origin_hdr).netloc.lower()
+            except ValueError:
+                writer.write(_json_response(400, "Bad Request", {"error": "Malformed Origin header"}))
+                await writer.drain()
+                return
+            if not host_hdr or orig_netloc != host_hdr:
+                writer.write(_json_response(403, "Forbidden", {"error": "Cross-origin POST rejected"}))
+                await writer.drain()
+                return
 
         body_bytes = b""
         if content_length > 0:
@@ -1256,6 +1314,8 @@ async def _handle_http_client(
                 writer.write(redir)
             except ValueError as err:
                 writer.write(_json_response(400, "Bad Request", {"error": str(err)}))
+            except OSError as err:
+                writer.write(_json_response(502, "Bad Gateway", {"error": str(err)}))
         elif method == "POST" and path in (
             "/api/config",
             "/api/command",

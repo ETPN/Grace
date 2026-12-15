@@ -737,6 +737,7 @@ void local_eyes_set_mood(const char* mood_str, uint32_t duration_ms) {
     portENTER_CRITICAL(&mood_mux);
     target_mood = m;
     mood_expire_ms = (duration_ms > 0) ? (now + duration_ms) : 0;
+    if (duration_ms > 0 && mood_expire_ms == 0) mood_expire_ms = 1;
     last_interaction_ms = now;
     mood_trigger_seq++;
     portEXIT_CRITICAL(&mood_mux);
@@ -807,9 +808,20 @@ void local_eyes_show_text(const char* text, uint32_t duration_ms) {
             }
         }
 
+        if (pos + take < clen) {
+            while (take > 0 && (static_cast<uint8_t>(clean[pos + take]) & 0xC0U) == 0x80U) {
+                take--;
+            }
+            if (take == 0) take = 1;
+        }
         size_t advance = take;
         while (take > 0 && clean[pos + take - 1] == ' ') take--;
-        if (take > CAP_PAGE_BUF - 4) take = CAP_PAGE_BUF - 4;
+        if (take > CAP_PAGE_BUF - 4) {
+            take = CAP_PAGE_BUF - 4;
+            while (take > 0 && (static_cast<uint8_t>(clean[pos + take]) & 0xC0U) == 0x80U) {
+                take--;
+            }
+        }
         memcpy(pages[count], clean + pos, take);
         if (has_more) {
             pages[count][take++] = '.';
@@ -892,7 +904,7 @@ void local_eyes_handle_json(const char* line, size_t len) {
 }
 
 void local_eyes_update() {
-    uint32_t now = millis();
+    uint32_t now = 0;
 
     char cap_buf[CAP_PAGE_BUF];
     bool cap_dirty = false;
@@ -901,6 +913,7 @@ void local_eyes_update() {
     uint8_t cap_cnt_snap = 0;
 
     portENTER_CRITICAL(&mood_mux);
+    now = millis();
     LocalMood mood = target_mood;
     uint32_t trig_seq = mood_trigger_seq;
     uint32_t desired_color = target_color_hex;
@@ -957,7 +970,7 @@ void local_eyes_update() {
     }
     caption_lift = lerp_f(caption_lift, caption_active ? 1.0f : 0.0f, 0.22f);
 
-    uint32_t idle_elapsed = (now >= interacted_at) ? (now - interacted_at) : 0U;
+    const uint32_t idle_elapsed = (static_cast<int32_t>(now - interacted_at) > 0) ? (now - interacted_at) : 0U;
     bool show_glance = desk_clock_enabled && !caption_active &&
                        (mood == LocalMood::NEUTRAL) && !has_expire &&
                        (idle_elapsed >= 15000U);
@@ -996,7 +1009,7 @@ void local_eyes_update() {
     }
 
 #ifdef ANALOG_MIC_PIN
-    if (now >= next_mic_sample_ms) {
+    if (static_cast<int32_t>(now - next_mic_sample_ms) >= 0) {
         next_mic_sample_ms = now + 40U;
         int min_v = 4095, max_v = 0;
         long sum_v = 0;
@@ -1053,7 +1066,7 @@ void local_eyes_update() {
     bool is_bored = false;
 
     if (mood == LocalMood::NEUTRAL && !has_expire) {
-        uint32_t idle_ms = (now >= interacted_at) ? (now - interacted_at) : 0U;
+        const uint32_t idle_ms = (static_cast<int32_t>(now - interacted_at) > 0) ? (now - interacted_at) : 0U;
         if (idle_ms < 25000U) {
             idle_phase = IdlePhase::AWAKE;
             next_idle_event_ms = interacted_at + 26000U;
@@ -1114,7 +1127,7 @@ void local_eyes_update() {
     }
     idle_sleepy_flag = (idle_phase == IdlePhase::SLEEPY || idle_phase == IdlePhase::DOZING);
 
-    if (now >= next_saccade_ms) {
+    if (static_cast<int32_t>(now - next_saccade_ms) >= 0) {
         if (display_mood == LocalMood::NEUTRAL && !is_bored) {
             uint32_t roll = esp_random() % 100U;
             if (roll < 55U) {
@@ -1143,7 +1156,7 @@ void local_eyes_update() {
         }
     }
 
-    if (!blinking && now >= next_blink_ms) {
+    if (!blinking && static_cast<int32_t>(now - next_blink_ms) >= 0) {
         blinking = true;
         blink_start_ms = now;
         if (double_blink_pending) {

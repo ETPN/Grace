@@ -179,8 +179,9 @@ float read_mpu6050_tilt_deg() {
         return last_tilt_deg;
     }
 
-    float cos_tilt = fabsf(fz) / norm;
+    float cos_tilt = fz / norm;
     if (cos_tilt > 1.0f) cos_tilt = 1.0f;
+    if (cos_tilt < -1.0f) cos_tilt = -1.0f;
     last_tilt_deg = acosf(cos_tilt) * (180.0f / static_cast<float>(M_PI));
     return last_tilt_deg;
 }
@@ -264,7 +265,7 @@ void motion_safety_init() {
     Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL, 400000);
     Wire.setTimeOut(10);
     imu_ready = init_mpu6050();
-    tof_sensor.setTimeout(50);
+    tof_sensor.setTimeout(10);
     tof_ready = tof_sensor.init();
     if (tof_ready) {
         tof_sensor.startContinuous(50);
@@ -533,6 +534,8 @@ void task_safety(void* param) {
                         prev_safety = false;
                     }
                 }
+            } else {
+                clear_since_ms = 0;
             }
         }
 
@@ -540,10 +543,12 @@ void task_safety(void* param) {
         if (now - last_slow_poll_ms >= 100) {
             last_slow_poll_ms = now;
 
-            uint16_t mm = 9999;
-            if (tof_ready) {
+            static uint16_t last_tof_mm = 9999;
+            uint16_t mm = last_tof_mm;
+            if (tof_ready && (tof_sensor.readReg(0x13) & 0x07) != 0) {
                 uint16_t reading = tof_sensor.readRangeContinuousMillimeters();
                 if (!tof_sensor.timeoutOccurred()) {
+                    last_tof_mm = reading;
                     mm = reading;
                 }
             }

@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 
+void ws_client_init_mutex();
 void ws_client_init(const char* host, uint16_t port, const char* path);
 void ws_client_loop();
 bool ws_client_is_connected();

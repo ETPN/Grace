@@ -16,7 +16,7 @@
 #include <mbedtls/sha256.h>
 
 #ifndef FW_VERSION
-#define FW_VERSION "0.2.4"
+#define FW_VERSION "0.2.5"
 #endif
 #ifndef FW_TARGET
 #define FW_TARGET "esp32s3_node_b"
@@ -36,11 +36,17 @@ struct OtaAckMsg {
     char msg[64];
 };
 
+bool is_allowed_ota_url(const String& u) {
+    return u.startsWith("https://github.com/") ||
+           u.startsWith("https://objects.githubusercontent.com/") ||
+           u.startsWith("https://release-assets.githubusercontent.com/");
+}
+
 struct TargetRelease {
     String url;
     String sha256;
     uint32_t size = 0;
-    bool valid() const { return url.startsWith("https://") && sha256.length() == 64 && size > 0; }
+    bool valid() const { return is_allowed_ota_url(url) && sha256.length() == 64 && size > 0; }
 };
 
 SemaphoreHandle_t g_ota_mutex = nullptr;
@@ -96,7 +102,7 @@ bool sha256_matches(const uint8_t* buf, size_t len, const String& expected_hex) 
     return exp.equals(actual);
 }
 
-// Returns >0 if a > b, 0 if equal, <0 if a < b (semver x.y.z)
+// Returns >0 if a > b, 0 if equal, <0 if a < b (semver x.y.z[-prerelease])
 int compare_versions(const String& a, const String& b) {
     int a1 = 0, a2 = 0, a3 = 0;
     int b1 = 0, b2 = 0, b3 = 0;
@@ -108,7 +114,13 @@ int compare_versions(const String& a, const String& b) {
     sscanf(sb, "%d.%d.%d", &b1, &b2, &b3);
     if (a1 != b1) return a1 - b1;
     if (a2 != b2) return a2 - b2;
-    return a3 - b3;
+    if (a3 != b3) return a3 - b3;
+    const char* pa = strchr(sa, '-');
+    const char* pb = strchr(sb, '-');
+    if (!pa && !pb) return 0;
+    if (!pa && pb) return 1;   // stable > prerelease
+    if (pa && !pb) return -1;  // prerelease < stable
+    return strcmp(pa + 1, pb + 1);
 }
 
 bool node_a_is_attached_locked() {
@@ -119,21 +131,23 @@ bool node_a_is_attached_locked() {
 #endif
 }
 
-bool wait_for_uart_ack(int32_t expected_idx, uint32_t timeout_ms, String& err_out) {
+enum class AckResult : uint8_t { OK = 0, TIMEOUT = 1, NACK = 2 };
+
+AckResult wait_for_uart_ack(int32_t expected_idx, uint32_t timeout_ms, String& err_out) {
     uint32_t start = millis();
     OtaAckMsg ack;
     while (millis() - start < timeout_ms) {
         uint32_t rem = timeout_ms - (millis() - start);
         if (xQueueReceive(g_ota_ack_queue, &ack, pdMS_TO_TICKS(rem > 100 ? 100 : rem)) == pdTRUE) {
             if (ack.idx == expected_idx) {
-                if (ack.ok) return true;
+                if (ack.ok) return AckResult::OK;
                 err_out = String("Node A NACK: ") + ack.msg;
-                return false;
+                return AckResult::NACK;
             }
         }
     }
     err_out = "Node A ACK timeout";
-    return false;
+    return AckResult::TIMEOUT;
 }
 
 void send_uart_ota_abort() {
@@ -238,7 +252,7 @@ bool flash_node_a_over_uart(const TargetRelease& rel, String& err_out) {
         uart_send_json_line(line, n);
     }
 
-    if (!wait_for_uart_ack(-1, 10000, err_out)) {
+    if (wait_for_uart_ack(-1, 10000, err_out) != AckResult::OK) {
         send_uart_ota_abort();
         free(bin_buf);
         return false;
@@ -275,8 +289,12 @@ bool flash_node_a_over_uart(const TargetRelease& rel, String& err_out) {
         bool chunk_ok = false;
         for (int attempt = 0; attempt < 3; ++attempt) {
             uart_send_json_line(line, n);
-            if (wait_for_uart_ack(idx, 2000, err_out)) {
+            AckResult res = wait_for_uart_ack(idx, 2000, err_out);
+            if (res == AckResult::OK) {
                 chunk_ok = true;
+                break;
+            }
+            if (res == AckResult::NACK) {
                 break;
             }
         }
@@ -305,7 +323,7 @@ bool flash_node_a_over_uart(const TargetRelease& rel, String& err_out) {
         uart_send_json_line(end_line, n);
     }
 
-    if (!wait_for_uart_ack(-2, 10000, err_out)) {
+    if (wait_for_uart_ack(-2, 10000, err_out) != AckResult::OK) {
         return false;
     }
 
@@ -357,7 +375,15 @@ bool flash_node_b_https(const TargetRelease& rel, String& err_out) {
         err_out = "Null HTTPS stream (Node B)";
         return false;
     }
-    uint8_t buf[2048];
+    static constexpr size_t kBufSize = 2048;
+    uint8_t* buf = static_cast<uint8_t*>(malloc(kBufSize));
+    if (!buf) {
+        Update.abort();
+        mbedtls_sha256_free(&sha);
+        http.end();
+        err_out = "OOM allocating OTA buffer";
+        return false;
+    }
     size_t got = 0;
     uint32_t last_rx = millis();
     int last_pct = -1;
@@ -367,12 +393,13 @@ bool flash_node_b_https(const TargetRelease& rel, String& err_out) {
         if (avail > 0) {
             size_t to_read = rel.size - got;
             if (to_read > avail) to_read = avail;
-            if (to_read > sizeof(buf)) to_read = sizeof(buf);
+            if (to_read > kBufSize) to_read = kBufSize;
             int n = stream->readBytes(buf, to_read);
             if (n > 0) {
                 if (Update.write(buf, static_cast<size_t>(n)) != static_cast<size_t>(n)) {
                     err_out = String("Update.write: ") + Update.errorString();
                     Update.abort();
+                    free(buf);
                     mbedtls_sha256_free(&sha);
                     http.end();
                     return false;
@@ -392,6 +419,7 @@ bool flash_node_b_https(const TargetRelease& rel, String& err_out) {
             vTaskDelay(pdMS_TO_TICKS(5));
         }
     }
+    free(buf);
     http.end();
 
     if (got != rel.size) {
@@ -446,7 +474,7 @@ void task_grace_ota_install(void* param) {
         if (!flash_node_a_over_uart(rel_a, err)) {
             set_state("error", err, 0);
             uart_send_emote("sad", 3000);
-            if (g_ota_mutex && xSemaphoreTake(g_ota_mutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+            if (g_ota_mutex && xSemaphoreTake(g_ota_mutex, portMAX_DELAY) == pdTRUE) {
                 g_busy = false;
                 xSemaphoreGive(g_ota_mutex);
             }
@@ -466,7 +494,7 @@ void task_grace_ota_install(void* param) {
         set_state("idle", "Already up to date", 100);
     }
 
-    if (g_ota_mutex && xSemaphoreTake(g_ota_mutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+    if (g_ota_mutex && xSemaphoreTake(g_ota_mutex, portMAX_DELAY) == pdTRUE) {
         g_busy = false;
         xSemaphoreGive(g_ota_mutex);
     }
@@ -484,10 +512,10 @@ void grace_ota_init() {
     }
 }
 
-void grace_ota_on_uart_line(const char* line) {
-    if (!line || line[0] != '{') return;
+bool grace_ota_on_uart_line(const char* line) {
+    if (!line || line[0] != '{') return false;
     JsonDocument doc;
-    if (deserializeJson(doc, line)) return;
+    if (deserializeJson(doc, line)) return false;
 
     const char* t = doc["t"] | "";
     if (strcmp(t, "stat") == 0) {
@@ -502,15 +530,20 @@ void grace_ota_on_uart_line(const char* line) {
                 xSemaphoreGive(g_ota_mutex);
             }
         }
-    } else if (strcmp(t, "ota") == 0 && g_ota_ack_queue) {
-        OtaAckMsg ack{};
-        ack.ok = doc["ok"] | false;
-        ack.idx = doc["idx"] | -99;
-        const char* m = doc["msg"] | "";
-        strncpy(ack.msg, m, sizeof(ack.msg) - 1);
-        ack.msg[sizeof(ack.msg) - 1] = '\0';
-        xQueueSend(g_ota_ack_queue, &ack, 0);
+        return false;
+    } else if (strcmp(t, "ota") == 0) {
+        if (g_ota_ack_queue) {
+            OtaAckMsg ack{};
+            ack.ok = doc["ok"] | false;
+            ack.idx = doc["idx"] | -99;
+            const char* m = doc["msg"] | "";
+            strncpy(ack.msg, m, sizeof(ack.msg) - 1);
+            ack.msg[sizeof(ack.msg) - 1] = '\0';
+            xQueueSend(g_ota_ack_queue, &ack, 0);
+        }
+        return true;
     }
+    return false;
 }
 
 bool grace_ota_is_busy() {
@@ -589,13 +622,40 @@ bool grace_ota_check_now(String& err_out) {
         set_state("error", err_out, 0);
         return false;
     }
-    String payload = http.getString();
-    http.end();
-    if (payload.length() > 65536) {
-        err_out = "manifest.json too large";
+    WiFiClient* mstream = http.getStreamPtr();
+    if (!mstream) {
+        http.end();
+        err_out = "Null HTTPS stream";
         set_state("error", err_out, 0);
         return false;
     }
+    String payload;
+    if (mlen > 0) payload.reserve(static_cast<size_t>(mlen) + 1);
+    uint8_t mbuf[512];
+    uint32_t m_last_rx = millis();
+    while ((mlen < 0 || payload.length() < static_cast<size_t>(mlen)) &&
+           (http.connected() || mstream->available())) {
+        int avail = mstream->available();
+        if (avail > 0) {
+            size_t to_read = static_cast<size_t>(avail);
+            if (to_read > sizeof(mbuf)) to_read = sizeof(mbuf);
+            int n = mstream->readBytes(mbuf, to_read);
+            if (n > 0) {
+                if (payload.length() + static_cast<size_t>(n) > 65536U) {
+                    http.end();
+                    err_out = "manifest.json too large";
+                    set_state("error", err_out, 0);
+                    return false;
+                }
+                payload.concat(reinterpret_cast<const char*>(mbuf), static_cast<unsigned int>(n));
+                m_last_rx = millis();
+            }
+        } else {
+            if (!http.connected() || (millis() - m_last_rx > 10000U)) break;
+            vTaskDelay(pdMS_TO_TICKS(5));
+        }
+    }
+    http.end();
 
     JsonDocument doc;
     if (deserializeJson(doc, payload)) {

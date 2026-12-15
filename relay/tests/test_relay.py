@@ -314,6 +314,8 @@ async def test_openai_compat_provider_end_to_end() -> None:
 
     async def fake_http_post(url: str, headers: dict[str, str], payload: dict[str, Any]) -> dict[str, Any]:
         captured_requests.append((url, headers, payload))
+        if len(captured_requests) > 1:
+            return {"choices": [{"message": {"role": "assistant", "content": ""}}]}
         return {
             "choices": [
                 {
@@ -360,7 +362,7 @@ async def test_openai_compat_provider_end_to_end() -> None:
             cmd = json.loads(await asyncio.wait_for(client.recv(), timeout=2.0))
             assert cmd == {"t": "cmd", "seq": 1, "op": "drive", "l": 100, "r": 100, "ms": 2000}
 
-    assert len(captured_requests) == 1
+    assert len(captured_requests) == 2
     url, _headers, body = captured_requests[0]
     assert url == "http://localhost:11434/v1/chat/completions"
     assert len(body["tools"]) == len(get_openai_tools())
@@ -374,6 +376,8 @@ async def test_anthropic_provider_end_to_end() -> None:
 
     async def fake_http_post(url: str, headers: dict[str, str], payload: dict[str, Any]) -> dict[str, Any]:
         captured_requests.append((url, headers, payload))
+        if len(captured_requests) > 1:
+            return {"choices": [{"message": {"role": "assistant", "content": ""}}]}
         return {
             "content": [
                 {
@@ -521,6 +525,11 @@ async def test_web_dashboard_config_commands_and_music(tmp_path: Path, monkeypat
     monkeypatch.delenv("AI_API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("AI_PROVIDER", raising=False)
+    monkeypatch.delenv("AI_MODEL", raising=False)
+    monkeypatch.delenv("MUSIC_PREFERRED_SERVICE", raising=False)
+    monkeypatch.delenv("YTDLP_COOKIES_BROWSER", raising=False)
+    monkeypatch.delenv("GRACE_SETUP_COMPLETE", raising=False)
     env_file = tmp_path / ".env"
 
     mock_session = MockLiveSession()
@@ -861,10 +870,13 @@ def test_wake_word_gate_window() -> None:
 @pytest.mark.asyncio
 async def test_relay_wake_word_gates_pcm_and_notifies_grace() -> None:
     received_audio: list[bytes] = []
+    got_two = asyncio.Event()
 
     class AudioCaptureSession:
         async def send_audio(self, pcm_bytes: bytes) -> None:
             received_audio.append(pcm_bytes)
+            if len(received_audio) >= 2:
+                got_two.set()
 
         async def send_jpeg(self, jpeg_bytes: bytes) -> None:
             return None
@@ -898,6 +910,7 @@ async def test_relay_wake_word_gates_pcm_and_notifies_grace() -> None:
             cmd2 = json.loads(await asyncio.wait_for(client.recv(), timeout=2.0))
             assert cmd1["op"] == "emote" and cmd1["val"] == "listening"
             assert cmd2["op"] == "say" and cmd2["text"] == "Listening..."
+            await asyncio.wait_for(got_two.wait(), timeout=2.0)
 
     assert received_audio == [b"HEY_GRACE", b"whats_the_weather"]
 
@@ -1301,10 +1314,11 @@ async def test_relay_medium_audit_regression_fixes(monkeypatch: pytest.MonkeyPat
     with pytest.raises(ValueError, match="Unsupported ai_provider"):
         relay.update_config({"ai_provider": "bogus_provider"})
 
-    # 3. Repeated offline dispatch_music() does not pin a _noop controller on self.active_music
+    # 3. Repeated offline dispatch_music() persists volume/output on relay.active_music
     res1 = await relay.dispatch_music({"action": "set_volume", "volume": 55})
     assert res1["volume"] == 55
-    assert relay.active_music is None
+    assert relay.active_music is not None
+    assert relay.active_music.volume == 55
 
     # 4. AnthropicProvider handles non-dict tool_use.input without crashing
     from providers.anthropic_api import AnthropicProvider
@@ -1316,3 +1330,335 @@ async def test_relay_medium_audit_regression_fixes(monkeypatch: pytest.MonkeyPat
     await prov.send_event_context({"t": "evt", "ev": "PETTED"})
     evt = await prov._queue.get()
     assert evt == ToolCallEvent(call_id="tu_1", name="set_expression", args={})
+
+
+@pytest.mark.asyncio
+async def test_relay_high_audit_regression_fixes(tmp_path: Path) -> None:
+    # 1. H10: upsample_16k_to_24k 2:3 ratio
+    import struct
+    from providers.openai_realtime import upsample_16k_to_24k
+    pcm_in = struct.pack("<4h", 0, 300, 600, 900)
+    pcm_out, prev = upsample_16k_to_24k(pcm_in)
+    assert len(pcm_out) == 6 * 2
+    assert prev == 900
+
+    # 2. H11: AnthropicProvider batches multi-tool results into 1 user turn & triggers follow-up reply
+    from providers.anthropic_api import AnthropicProvider
+    calls = 0
+
+    async def ant_post(_url: str, _headers: dict[str, str], payload: dict[str, Any]) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return {
+                "content": [
+                    {"type": "tool_use", "id": "t1", "name": "set_expression", "input": {"mood": "happy"}},
+                    {"type": "tool_use", "id": "t2", "name": "get_device_status", "input": {}},
+                ]
+            }
+        last_msg = payload["messages"][-1]
+        assert last_msg["role"] == "user"
+        assert len(last_msg["content"]) == 2
+        assert {b["tool_use_id"] for b in last_msg["content"]} == {"t1", "t2"}
+        return {"content": [{"type": "text", "text": "All done!"}]}
+
+    ap = AnthropicProvider(api_key="k", http_post=ant_post)
+    await ap.send_event_context({"t": "evt", "ev": "PETTED"})
+    e1 = await ap._queue.get()
+    e2 = await ap._queue.get()
+    assert isinstance(e1, ToolCallEvent) and isinstance(e2, ToolCallEvent)
+    await ap.send_tool_response("t1", "set_expression", {"ok": True})
+    assert calls == 1  # waits for both tool results before follow-up
+    await ap.send_tool_response("t2", "get_device_status", {"ok": True})
+    assert calls == 2
+    e3 = await ap._queue.get()
+    assert e3 == TextReplyEvent(text="All done!")
+
+    # 3. H12: OpenAICompatProvider follow-up completion & transient error resilience
+    from providers.openai_compat import OpenAICompatProvider
+    oc_calls = 0
+
+    async def oc_post(_url: str, _headers: dict[str, str], payload: dict[str, Any]) -> dict[str, Any]:
+        nonlocal oc_calls
+        oc_calls += 1
+        if oc_calls == 1:
+            return {
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{"id": "c1", "function": {"name": "get_device_status", "arguments": "{}"}}],
+                    }
+                }]
+            }
+        if oc_calls == 2:
+            assert payload["messages"][-1]["role"] == "tool"
+            return {"choices": [{"message": {"role": "assistant", "content": "Status good!"}}]}
+        raise RuntimeError("transient 502")
+
+    oc = OpenAICompatProvider(api_key="k", http_post=oc_post)
+    await oc.send_event_context({"t": "evt", "ev": "PETTED"})
+    assert isinstance(await oc._queue.get(), ToolCallEvent)
+    await oc.send_tool_response("c1", "get_device_status", {"ok": True})
+    assert await oc._queue.get() == TextReplyEvent(text="Status good!")
+    hist_len = len(oc._history)
+    await oc.send_event_context({"t": "evt", "ev": "PETTED"})
+    assert len(oc._history) == hist_len  # failed user turn popped cleanly
+
+    # 4. H15: SSRF & _is_youtube_url checks
+    from music import _validate_http_url, _is_youtube_url
+    for bad in (
+        "http://[::ffff:127.0.0.1]:8080/x",
+        "http://2130706433/x",
+        "http://127.1/x",
+        "http://192.168.1.10/x",
+    ):
+        with pytest.raises(ValueError):
+            _validate_http_url(bad)
+    assert not _is_youtube_url("https://evil.example/youtube.com/track")
+    assert _is_youtube_url("https://music.youtube.com/watch?v=123")
+
+    # 5. H16: web_ui rejects DNS-rebinding Host header on loopback
+    from web_ui import start_web_dashboard
+    relay = RelayServer(env_path=tmp_path / ".env")
+    relay.grace_ip = "192.168.1.50"
+    srv = await start_web_dashboard(relay, "127.0.0.1", 0)
+    port = srv.sockets[0].getsockname()[1]
+    try:
+        r, w = await asyncio.open_connection("127.0.0.1", port)
+        w.write(b"GET /api/status HTTP/1.1\r\nHost: attacker.com\r\nConnection: close\r\n\r\n")
+        await w.drain()
+        resp = await r.read()
+        w.close()
+        assert b"403 Forbidden" in resp
+    finally:
+        srv.close()
+        await srv.wait_closed()
+
+    # 6. H17: get_device_status reports ok=False when Grace is unreachable
+    async def unreachable(_host: str, _m: str, _p: str, _b: Any, _t: float) -> None:
+        return None
+
+    relay_off = RelayServer(grace_http_fn=unreachable, env_path=tmp_path / ".env2")
+    relay_off.grace_ip = "192.168.1.50"
+    st = await relay_off.handle_grace_device_tool("get_device_status", {})
+    assert st["ok"] is False
+
+
+@pytest.mark.asyncio
+async def test_provider_tool_round_cap_and_stale_tool_response() -> None:
+    from providers.anthropic_api import AnthropicProvider
+    from providers.openai_compat import OpenAICompatProvider
+
+    ant_payloads: list[dict[str, Any]] = []
+
+    async def ant_loop(_url: str, _headers: dict[str, str], payload: dict[str, Any]) -> dict[str, Any]:
+        ant_payloads.append(payload)
+        return {
+            "content": [
+                {"type": "tool_use", "id": f"tu_{len(ant_payloads)}", "name": "get_device_status", "input": {}},
+            ]
+        }
+
+    ap = AnthropicProvider(api_key="k", http_post=ant_loop)
+    await ap.send_tool_response("stale_id", "get_device_status", {"ok": True})
+    assert len(ap._history) == 0
+    assert len(ant_payloads) == 0
+
+    await ap.send_event_context({"t": "evt", "ev": "PETTED"})
+    for _ in range(4):
+        evt = await ap._queue.get()
+        assert isinstance(evt, ToolCallEvent)
+        await ap.send_tool_response(evt.call_id, evt.name, {"ok": True})
+    assert len(ant_payloads) == 5
+    assert "tools" not in ant_payloads[-1]
+    assert ap._history[-1]["role"] == "user"  # tool_only round-4 assistant message was stripped
+
+    oc_payloads: list[dict[str, Any]] = []
+
+    async def oc_loop(_url: str, _headers: dict[str, str], payload: dict[str, Any]) -> dict[str, Any]:
+        oc_payloads.append(payload)
+        return {
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{"id": f"tc_{len(oc_payloads)}", "function": {"name": "get_device_status", "arguments": "{}"}}],
+                }
+            }]
+        }
+
+    oc = OpenAICompatProvider(api_key="k", http_post=oc_loop)
+    await oc.send_tool_response("stale_id", "get_device_status", {"ok": True})
+    assert len(oc._history) == 0
+    assert len(oc_payloads) == 0
+
+    await oc.send_event_context({"t": "evt", "ev": "PETTED"})
+    for _ in range(4):
+        evt = await oc._queue.get()
+        assert isinstance(evt, ToolCallEvent)
+        await oc.send_tool_response(evt.call_id, evt.name, {"ok": True})
+    assert len(oc_payloads) == 5
+    assert "tools" not in oc_payloads[-1]
+    assert oc._history[-1]["role"] == "tool"  # tool_only round-4 assistant message was stripped
+
+
+@pytest.mark.asyncio
+async def test_handle_client_supersede_and_fallback_stream_cleanup() -> None:
+    stopped = 0
+
+    class DummyMusic:
+        output_mode = "robot"
+        volume = 70
+        preferred_service = "auto"
+        cookies_browser = ""
+
+        async def stop_robot_stream(self) -> None:
+            nonlocal stopped
+            stopped += 1
+
+    class DummyWs:
+        def __init__(self, fail_recv: bool = False) -> None:
+            self.closed_with: tuple[int, str] | None = None
+            self.remote_address = ("127.0.0.1", 12345)
+            self._fail_recv = fail_recv
+
+        async def close(self, code: int = 1000, reason: str = "") -> None:
+            self.closed_with = (code, reason)
+
+        async def send(self, _data: Any) -> None:
+            return None
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise StopAsyncIteration
+
+    @asynccontextmanager
+    async def failing_factory():
+        raise RuntimeError("offline")
+        yield  # pragma: no cover
+
+    relay = RelayServer(session_factory=failing_factory)
+    relay.active_music = DummyMusic()  # type: ignore[assignment]
+    ws1 = DummyWs()
+    ws2 = DummyWs()
+    relay.active_websocket = ws1  # type: ignore[assignment]
+
+    await relay.handle_client(ws2)  # type: ignore[arg-type]
+    assert ws1.closed_with == (1000, "Superseded by new connection")
+    assert relay.active_websocket is None
+    assert relay.active_music is not None
+    assert stopped == 1
+
+
+@pytest.mark.asyncio
+async def test_relay_medium_batch_b_regression_fixes(tmp_path: Path) -> None:
+    from web_ui import start_web_dashboard
+    from music import MusicController
+
+    # 1. Malformed perf telemetry does not crash _record_incoming_json
+    relay = RelayServer(env_path=tmp_path / ".env")
+    relay._record_incoming_json({"t": "perf", "vbat": "bad", "heap_total": "x", "heap_used": None, "cpu_pct": "na", "temp_c": "err"})
+    assert len(relay.perf_history) == 1
+
+    # 2. MusicController.handle_tool_call handles explicit volume: None
+    async def _noop(_pcm: bytes) -> None:
+        return None
+    mc = MusicController(on_pcm_chunk=_noop, volume=63)
+    res, _ = await mc.handle_tool_call({"action": "set_volume", "volume": None}, lambda: 1)
+    assert res["volume"] == 63
+
+    # 3. web_ui rejects duplicate Content-Length (400), malformed Host (400), and POST Origin without Host (403)
+    srv = await start_web_dashboard(relay, "127.0.0.1", 0)
+    port = srv.sockets[0].getsockname()[1]
+    try:
+        for req, expected in (
+            (b"GET /api/status HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", b"400 Bad Request"),
+            (b"GET /api/status HTTP/1.1\r\nHost: [bad\r\nConnection: close\r\n\r\n", b"400 Bad Request"),
+            (b"POST /api/command HTTP/1.0\r\nOrigin: https://evil.example\r\nContent-Length: 2\r\n\r\n{}", b"403 Forbidden"),
+        ):
+            r, w = await asyncio.open_connection("127.0.0.1", port)
+            w.write(req)
+            await w.drain()
+            resp = await r.read()
+            w.close()
+            assert expected in resp
+    finally:
+        srv.close()
+        await srv.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_relay_medium_batch_e_regression_fixes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from providers.base import TextReplyEvent, ToolCallEvent
+    from providers.openai_realtime import OpenAIRealtimeProvider, parse_realtime_message
+
+    # 1. OpenAIRealtimeProvider: audio_transcript.done, error skip, and multi-tool response.create batching
+    tr = parse_realtime_message({"type": "response.audio_transcript.done", "transcript": "Hello there!"})
+    assert tr == TextReplyEvent(text="Hello there!")
+
+    sent_msgs: list[dict[str, Any]] = []
+
+    class FakeRealtimeWs:
+        def __init__(self, msgs: list[str]) -> None:
+            self._msgs = msgs
+
+        async def send(self, raw: str) -> None:
+            sent_msgs.append(json.loads(raw))
+
+        def __aiter__(self):
+            self._iter = iter(self._msgs)
+            return self
+
+        async def __anext__(self) -> str:
+            try:
+                return next(self._iter)
+            except StopIteration as exc:
+                raise StopAsyncIteration from exc
+
+    ws = FakeRealtimeWs([
+        json.dumps({"type": "error", "error": {"message": "minor warning"}}),
+        json.dumps({"type": "response.output_item.done", "item": {"type": "function_call", "call_id": "c1", "name": "set_expression", "arguments": "{\"mood\":\"happy\"}"}}),
+        json.dumps({"type": "response.output_item.done", "item": {"type": "function_call", "call_id": "c2", "name": "move_treads", "arguments": "{\"left\":10,\"right\":10}"}}),
+        json.dumps({"type": "response.done"}),
+    ])
+    prov = OpenAIRealtimeProvider(ws)
+    events = [ev async for ev in prov.receive_events()]
+    assert [e.call_id for e in events if isinstance(e, ToolCallEvent)] == ["c1", "c2"]
+
+    await prov.send_tool_response("c1", "set_expression", {"ok": True})
+    assert sum(1 for m in sent_msgs if m.get("type") == "response.create") == 0
+    await prov.send_tool_response("c2", "move_treads", {"ok": True})
+    assert sum(1 for m in sent_msgs if m.get("type") == "response.create") == 1
+
+    # 2. translate_tool_call handles explicit None in move_treads
+    cmds = translate_tool_call("move_treads", {"left": None, "right": 50, "duration_ms": None}, lambda: 1)
+    assert cmds == [{"t": "cmd", "seq": 1, "op": "drive", "l": 0, "r": 50, "ms": 200}]
+
+    # 3. WakeWordGate._detect safely ignores odd-byte-length PCM chunks
+    class DummyOww:
+        def predict(self, arr: Any) -> dict[str, float]:
+            return {"hey_grace": 0.9 if len(arr) > 0 else 0.0}
+
+    gate = WakeWordGate(enabled=True)
+    gate._oww_model = DummyOww()
+    assert gate._detect(b"\x01") is False
+
+    # 4. MusicAuthManager.exchange_spotify_code consumes _pending_sp_state on first attempt
+    monkeypatch.setenv("SPOTIFY_CLIENT_ID", "sp-id")
+    monkeypatch.setenv("SPOTIFY_CLIENT_SECRET", "sp-sec")
+
+    async def fake_post(_url: str, _form: dict[str, str], _hdrs=None):
+        return 400, {"error": "invalid_grant"}
+
+    mgr = MusicAuthManager(data_dir=tmp_path, http_post=fake_post)
+    mgr.start_spotify_login()
+    st = mgr._pending_sp_state
+    assert st is not None
+    with pytest.raises(ValueError, match="invalid_grant"):
+        await mgr.exchange_spotify_code("code1", st)
+    assert mgr._pending_sp_state is None
+    with pytest.raises(ValueError, match="Invalid Spotify OAuth state"):
+        await mgr.exchange_spotify_code("code1", st)

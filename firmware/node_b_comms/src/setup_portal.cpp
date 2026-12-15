@@ -54,6 +54,20 @@ uint32_t reboot_at_ms = 0;
 
 float last_vbat = 0.0f;
 String last_node_a_mode = "OFFLINE";
+SemaphoreHandle_t stat_mutex = nullptr;
+
+void ensure_stat_mutex() {
+    if (!stat_mutex) stat_mutex = xSemaphoreCreateMutex();
+}
+
+void lock_stat() {
+    ensure_stat_mutex();
+    if (stat_mutex) xSemaphoreTake(stat_mutex, portMAX_DELAY);
+}
+
+void unlock_stat() {
+    if (stat_mutex) xSemaphoreGive(stat_mutex);
+}
 
 const char PORTAL_HTML[] PROGMEM = R"rawliteral(<!DOCTYPE html>
 <html lang="en">
@@ -467,7 +481,7 @@ function pickMus(s){
   syncMusUi();
 }
 function openExternal(u){
-  if(!u)return;
+  if(!u||!/^https?:\/\//i.test(String(u)))return;
   let w=null;
   try{w=window.open(u,"_blank");}catch(e){}
   if(w){try{w.opener=null;}catch(e){}}
@@ -575,17 +589,23 @@ async function startHubYtLogin(){
     document.getElementById("nb-yt-out").classList.add("hid");
     document.getElementById("nb-yt-pend").classList.remove("hid");
     document.getElementById("nb-yt-code").textContent=d.user_code;
-    document.getElementById("nb-yt-url").href=d.verification_url||"https://www.google.com/device";
+    const vUrl=(d.verification_url&&/^https?:\/\//i.test(String(d.verification_url)))?d.verification_url:"https://www.google.com/device";
+    document.getElementById("nb-yt-url").href=vUrl;
     if(hubYtTimer)clearInterval(hubYtTimer);
     hubYtTimer=setInterval(async()=>{
-      const p=await fetchJsonTimeout(base+"/api/music/auth/ytmusic/poll",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
-      if(p.status==="connected"){
-        clearInterval(hubYtTimer);hubYtTimer=null;ytAuthOk=true;
-        document.getElementById("nb-yt-pend").classList.add("hid");
-        document.getElementById("nb-yt-in").classList.remove("hid");
-        document.getElementById("nb-yt-badge").textContent="Signed in";
-        syncMusUi();
-      }
+      try{
+        const p=await fetchJsonTimeout(base+"/api/music/auth/ytmusic/poll",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
+        if(p.status==="connected"){
+          clearInterval(hubYtTimer);hubYtTimer=null;ytAuthOk=true;
+          document.getElementById("nb-yt-pend").classList.add("hid");
+          document.getElementById("nb-yt-in").classList.remove("hid");
+          document.getElementById("nb-yt-badge").textContent="Signed in";
+          syncMusUi();
+        }else if(p.error||p.status==="expired"){
+          clearInterval(hubYtTimer);hubYtTimer=null;
+          msg.textContent=p.error||"Device code expired. Tap Sign in to try again.";
+        }
+      }catch(e){}
     },Math.max(2000,(d.interval||5)*1000));
   }catch(e){msg.textContent="Could not reach Companion Hub ("+base+"). Follow steps 1-3 above and tap Check Hub.";}
 }
@@ -682,8 +702,11 @@ async function saveCfg(){
   };
   const pw=document.getElementById("pass").value;if(pw)p.wifi_pass=pw;
   const ak=document.getElementById("akey").value.trim();if(ak)p.ai_api_key=ak;
-  await fetch("/api/save",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(p)});
-  document.getElementById("smsg").textContent="Saving & connecting to Wi-Fi...";
+  try{
+    const r=await fetch("/api/save",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(p)});
+    const d=await r.json().catch(()=>({}));
+    document.getElementById("smsg").textContent=r.ok?"Saving & connecting to Wi-Fi...":(d.error||"Failed to save settings.");
+  }catch(e){document.getElementById("smsg").textContent="Save failed.";}
 }
 async function sendChat(){
   const t=document.getElementById("chat-in").value.trim();if(!t)return;
@@ -1031,6 +1054,50 @@ void send_cors() {
     server.sendHeader("Cache-Control", "no-store");
 }
 
+String extract_origin_host(const String& url) {
+    String u = url;
+    u.trim();
+    if (u.isEmpty() || u.equalsIgnoreCase("null")) return "";
+    int scheme = u.indexOf("://");
+    int start = (scheme >= 0) ? (scheme + 3) : 0;
+    int slash = u.indexOf('/', start);
+    String host = (slash >= 0) ? u.substring(start, slash) : u.substring(start);
+    host.trim();
+    return host;
+}
+
+bool check_same_origin_header() {
+    String origin = server.header("Origin");
+    String src = origin;
+    if (src.isEmpty()) src = server.header("Referer");
+    if (src.isEmpty()) return true; // Non-browser clients / curl / Android native HTTP
+    String h = extract_origin_host(src);
+    if (h.isEmpty()) return false;
+    String expected = server.hostHeader();
+    expected.trim();
+    if (expected.isEmpty()) return false;
+    if (h.endsWith(":80")) h.remove(h.length() - 3);
+    if (expected.endsWith(":80")) expected.remove(expected.length() - 3);
+    return h.equalsIgnoreCase(expected);
+}
+
+bool verify_csrf_post(bool require_json) {
+    if (!check_same_origin_header()) {
+        server.send(403, "application/json", "{\"ok\":false,\"error\":\"Cross-origin POST rejected\"}");
+        return false;
+    }
+    if (require_json) {
+        String ct = server.header("Content-Type");
+        ct.trim();
+        ct.toLowerCase();
+        if (!ct.startsWith("application/json")) {
+            server.send(415, "application/json", "{\"ok\":false,\"error\":\"Expected application/json\"}");
+            return false;
+        }
+    }
+    return true;
+}
+
 void handle_root() {
     send_cors();
     server.send_P(200, "text/html; charset=utf-8", PORTAL_HTML);
@@ -1108,11 +1175,13 @@ void handle_get_status() {
     doc["ssid"]         = cfg.wifi_ssid;
     doc["conn_mode"]    = cfg.conn_mode;
     unlock_cfg();
+    lock_stat();
+    doc["node_a_mode"]  = last_node_a_mode;
+    unlock_stat();
     doc["ws_connected"] = ws_client_is_connected();
     float rep_vbat = grace_power_get_vbat();
     doc["vbat"]         = roundf(rep_vbat * 100.0f) / 100.0f;
     doc["vbat_source"]  = grace_power_get_vbat_source();
-    doc["node_a_mode"]  = last_node_a_mode;
     String out;
     serializeJson(doc, out);
     server.send(200, "application/json", out);
@@ -1130,6 +1199,7 @@ void handle_get_power() {
 
 void handle_post_power() {
     send_cors();
+    if (!verify_csrf_post(true)) return;
     JsonDocument doc;
     if (deserializeJson(doc, server.arg("plain")) != DeserializationError::Ok) {
         server.send(400, "application/json", "{\"error\":\"bad json\"}");
@@ -1157,6 +1227,7 @@ void handle_get_display() {
 
 void handle_post_display() {
     send_cors();
+    if (!verify_csrf_post(true)) return;
     JsonDocument doc;
     if (deserializeJson(doc, server.arg("plain")) != DeserializationError::Ok) {
         server.send(400, "application/json", "{\"error\":\"bad json\"}");
@@ -1184,6 +1255,7 @@ void handle_get_voice() {
 
 void handle_post_voice() {
     send_cors();
+    if (!verify_csrf_post(true)) return;
     JsonDocument doc;
     if (deserializeJson(doc, server.arg("plain")) != DeserializationError::Ok) {
         server.send(400, "application/json", "{\"error\":\"bad json\"}");
@@ -1251,9 +1323,51 @@ void handle_get_backup() {
 
 void handle_post_backup() {
     send_cors();
+    if (!verify_csrf_post(true)) return;
+    if (grace_ota_is_busy()) {
+        server.send(409, "application/json", "{\"ok\":false,\"error\":\"OTA in progress\"}");
+        return;
+    }
     JsonDocument doc;
     if (deserializeJson(doc, server.arg("plain")) != DeserializationError::Ok) {
         server.send(400, "application/json", "{\"error\":\"bad json\"}");
+        return;
+    }
+
+    bool mem_valid = false;
+    bool has_mem_arr = doc["memories"].is<JsonArray>();
+    if (has_mem_arr) {
+        JsonArray ma = doc["memories"].as<JsonArray>();
+        if (ma.size() == 0) {
+            mem_valid = true;
+        } else {
+            for (JsonObject m : ma) {
+                if (strlen(m["key"] | "") > 0 && strlen(m["value"] | "") > 0) {
+                    mem_valid = true;
+                    break;
+                }
+            }
+        }
+    }
+    bool cron_valid = false;
+    bool has_cron_arr = doc["daily_jobs"].is<JsonArray>();
+    if (has_cron_arr) {
+        JsonArray ca = doc["daily_jobs"].as<JsonArray>();
+        if (ca.size() == 0) {
+            cron_valid = true;
+        } else {
+            for (JsonObject j : ca) {
+                int h = j["hour"] | -1;
+                int m = j["minute"] | -1;
+                if (h >= 0 && h <= 23 && m >= 0 && m <= 59 && strlen(j["message"] | "") > 0) {
+                    cron_valid = true;
+                    break;
+                }
+            }
+        }
+    }
+    if ((has_mem_arr && !mem_valid) || (has_cron_arr && !cron_valid)) {
+        server.send(400, "application/json", "{\"ok\":false,\"error\":\"Invalid backup entries\"}");
         return;
     }
 
@@ -1283,7 +1397,7 @@ void handle_post_backup() {
     }
 
     int mem_count = 0;
-    if (doc["memories"].is<JsonArray>()) {
+    if (has_mem_arr) {
         grace_memory_clear();
         for (JsonObject m : doc["memories"].as<JsonArray>()) {
             if (grace_memory_set(m["key"] | "", m["value"] | "")) {
@@ -1293,7 +1407,7 @@ void handle_post_backup() {
     }
 
     int cron_count = 0;
-    if (doc["daily_jobs"].is<JsonArray>()) {
+    if (has_cron_arr) {
         grace_cron_clear_daily();
         for (JsonObject j : doc["daily_jobs"].as<JsonArray>()) {
             if (grace_cron_add_daily(j["hour"] | -1, j["minute"] | -1, j["message"] | "", j["mood"] | "happy") > 0) {
@@ -1318,6 +1432,7 @@ void handle_ota_status() {
 
 void handle_ota_check() {
     send_cors();
+    if (!verify_csrf_post(false)) return;
     String err;
     bool ok = grace_ota_check_now(err);
     JsonDocument doc;
@@ -1334,6 +1449,7 @@ void handle_ota_check() {
 
 void handle_ota_install() {
     send_cors();
+    if (!verify_csrf_post(false)) return;
     String err;
     bool ok = grace_ota_start_install(err);
     JsonDocument doc;
@@ -1353,6 +1469,7 @@ static bool manual_ota_ok = false;
 
 void handle_ota_done() {
     send_cors();
+    if (!verify_csrf_post(false)) return;
     if (!manual_ota_active) {
         server.send(409, "application/json", "{\"ok\":false,\"error\":\"OTA busy or invalid upload\"}");
         return;
@@ -1377,6 +1494,12 @@ void handle_ota_done() {
 void handle_ota_upload() {
     HTTPUpload& upload = server.upload();
     if (upload.status == UPLOAD_FILE_START) {
+        if (!check_same_origin_header()) {
+            manual_ota_active = false;
+            manual_ota_ok = false;
+            Serial.println("[OTA] Rejected cross-origin manual upload");
+            return;
+        }
         manual_ota_active = grace_ota_try_begin_manual();
         manual_ota_ok = false;
         if (!manual_ota_active) {
@@ -1424,6 +1547,7 @@ void handle_ota_upload() {
 
 void handle_face() {
     send_cors();
+    if (!verify_csrf_post(true)) return;
     JsonDocument doc;
     if (deserializeJson(doc, server.arg("plain"))) {
         server.send(400, "application/json", "{\"ok\":false}");
@@ -1457,6 +1581,7 @@ void handle_face() {
 
 void handle_chat() {
     send_cors();
+    if (!verify_csrf_post(true)) return;
     JsonDocument doc;
     if (deserializeJson(doc, server.arg("plain")) || doc["prompt"].isNull()) {
         server.send(400, "application/json", "{\"error\":\"Missing prompt\"}");
@@ -1479,6 +1604,7 @@ void handle_chat() {
 
 void handle_say() {
     send_cors();
+    if (!verify_csrf_post(true)) return;
     JsonDocument doc;
     if (deserializeJson(doc, server.arg("plain")) || doc["text"].isNull()) {
         server.send(400, "application/json", "{\"ok\":false}");
@@ -1492,6 +1618,11 @@ void handle_say() {
 
 void handle_pair() {
     send_cors();
+    if (!verify_csrf_post(true)) return;
+    if (grace_ota_is_busy()) {
+        server.send(409, "application/json", "{\"ok\":false,\"error\":\"OTA in progress\"}");
+        return;
+    }
     JsonDocument doc;
     if (deserializeJson(doc, server.arg("plain"))) {
         server.send(400, "application/json", "{\"ok\":false,\"error\":\"Invalid JSON\"}");
@@ -1504,7 +1635,12 @@ void handle_pair() {
         return;
     }
     uint16_t port = doc["relay_port"] | 8765;
+    if (port == 0) {
+        server.send(400, "application/json", "{\"ok\":false,\"error\":\"Invalid relay_port\"}");
+        return;
+    }
     lock_cfg();
+    cfg.conn_mode = "relay";
     cfg.relay_host = host;
     cfg.relay_port = port;
     save_config_to_nvs();
@@ -1528,6 +1664,7 @@ void handle_get_memory() {
 
 void handle_post_memory() {
     send_cors();
+    if (!verify_csrf_post(true)) return;
     JsonDocument doc;
     if (deserializeJson(doc, server.arg("plain")) != DeserializationError::Ok) {
         server.send(400, "application/json", "{\"error\":\"bad json\"}");
@@ -1557,6 +1694,7 @@ void handle_get_cron() {
 
 void handle_post_cron() {
     send_cors();
+    if (!verify_csrf_post(true)) return;
     JsonDocument doc;
     if (deserializeJson(doc, server.arg("plain")) != DeserializationError::Ok) {
         server.send(400, "application/json", "{\"error\":\"bad json\"}");
@@ -1587,6 +1725,7 @@ void handle_post_cron() {
 
 void handle_save() {
     send_cors();
+    if (!verify_csrf_post(true)) return;
     if (grace_ota_is_busy()) {
         server.send(409, "application/json", "{\"ok\":false,\"error\":\"OTA in progress\"}");
         return;
@@ -1661,6 +1800,7 @@ void start_mdns() {
 
 void setup_portal_init() {
     ensure_cfg_mutex();
+    ensure_stat_mutex();
     load_config_from_nvs();
 
     WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t) {
@@ -1739,6 +1879,8 @@ void setup_portal_init() {
             server.send(404, "text/plain", "Not found");
         }
     });
+    const char* hdr_keys[] = {"Origin", "Referer", "Content-Type"};
+    server.collectHeaders(hdr_keys, 3);
     server.begin();
 }
 
@@ -1800,11 +1942,14 @@ void setup_portal_update_node_a_stat(const char* line) {
     JsonDocument doc;
     if (deserializeJson(doc, line)) return;
     if (strcmp(doc["t"] | "", "stat") == 0) {
+        lock_stat();
         last_vbat = doc["vbat"] | 0.0f;
         last_node_a_mode = doc["mode"] | "OFFLINE";
-        grace_power_update_vbat(last_vbat);
-        if (last_vbat > 0.5f) {
-            float cell_v = (last_vbat > 5.0f) ? (last_vbat * 0.5f) : last_vbat;
+        const float vbat_snap = last_vbat;
+        unlock_stat();
+        grace_power_update_vbat(vbat_snap);
+        if (vbat_snap > 0.5f) {
+            float cell_v = (vbat_snap > 5.0f) ? (vbat_snap * 0.5f) : vbat_snap;
             static uint32_t last_hungry_ms = 0;
             uint32_t now = millis();
             if (cell_v < 3.55f && (now - last_hungry_ms) >= 15000U) {

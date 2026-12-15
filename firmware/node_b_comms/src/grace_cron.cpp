@@ -3,6 +3,8 @@
 
 #include <ArduinoJson.h>
 #include <Preferences.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 #include <time.h>
 #include <vector>
 
@@ -31,6 +33,17 @@ String current_tz = DEFAULT_TZ;
 uint32_t next_id = 1;
 uint32_t last_tick_ms = 0;
 bool initialized = false;
+SemaphoreHandle_t cron_mutex = nullptr;
+
+struct ScopedCronLock {
+    ScopedCronLock() {
+        if (!cron_mutex) cron_mutex = xSemaphoreCreateRecursiveMutex();
+        if (cron_mutex) xSemaphoreTakeRecursive(cron_mutex, portMAX_DELAY);
+    }
+    ~ScopedCronLock() {
+        if (cron_mutex) xSemaphoreGiveRecursive(cron_mutex);
+    }
+};
 
 String sanitize_msg(const String& raw) {
     String out = raw;
@@ -38,7 +51,11 @@ String sanitize_msg(const String& raw) {
     out.replace("\r", " ");
     out.replace("\n", " ");
     if (out.length() > MAX_MSG_LEN) {
-        out = out.substring(0, MAX_MSG_LEN);
+        size_t cut = MAX_MSG_LEN;
+        while (cut > 0 && (static_cast<uint8_t>(out[cut]) & 0xC0U) == 0x80U) {
+            cut--;
+        }
+        out = out.substring(0, cut);
         out.trim();
     }
     return out;
@@ -80,6 +97,7 @@ void apply_ntp_tz() {
 }  // namespace
 
 void grace_cron_init() {
+    ScopedCronLock lock;
     if (initialized) return;
     initialized = true;
     jobs.clear();
@@ -117,6 +135,7 @@ void grace_cron_init() {
 }
 
 bool grace_cron_set_tz(const String& tz) {
+    ScopedCronLock lock;
     grace_cron_init();
     String clean = tz;
     clean.trim();
@@ -132,6 +151,7 @@ bool grace_cron_set_tz(const String& tz) {
 }
 
 String grace_cron_get_tz() {
+    ScopedCronLock lock;
     grace_cron_init();
     return current_tz;
 }
@@ -141,6 +161,7 @@ bool grace_cron_is_synced() {
 }
 
 String grace_cron_time_string() {
+    ScopedCronLock lock;
     if (!grace_cron_is_synced()) return "unsynced";
     struct tm tm_info;
     if (!getLocalTime(&tm_info, 0)) return "unsynced";
@@ -150,6 +171,7 @@ String grace_cron_time_string() {
 }
 
 String grace_cron_short_time() {
+    ScopedCronLock lock;
     if (!grace_cron_is_synced()) return "";
     struct tm tm_info;
     if (!getLocalTime(&tm_info, 0)) return "";
@@ -163,6 +185,7 @@ String grace_cron_short_time() {
 }
 
 uint32_t grace_cron_add_timer(uint32_t delay_seconds, const String& message, const String& mood) {
+    ScopedCronLock lock;
     grace_cron_init();
     if (delay_seconds == 0 || delay_seconds > 86400UL) return 0;
     if (jobs.size() >= MAX_JOBS) return 0;
@@ -180,6 +203,7 @@ uint32_t grace_cron_add_timer(uint32_t delay_seconds, const String& message, con
 }
 
 uint32_t grace_cron_add_daily(int hour, int minute, const String& message, const String& mood) {
+    ScopedCronLock lock;
     grace_cron_init();
     if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return 0;
     if (jobs.size() >= MAX_JOBS) return 0;
@@ -199,6 +223,7 @@ uint32_t grace_cron_add_daily(int hour, int minute, const String& message, const
 }
 
 bool grace_cron_delete(uint32_t id) {
+    ScopedCronLock lock;
     grace_cron_init();
     for (size_t i = 0; i < jobs.size(); ++i) {
         if (jobs[i].id == id) {
@@ -212,6 +237,7 @@ bool grace_cron_delete(uint32_t id) {
 }
 
 void grace_cron_clear_daily() {
+    ScopedCronLock lock;
     grace_cron_init();
     for (size_t i = 0; i < jobs.size();) {
         if (jobs[i].is_daily) {
@@ -224,41 +250,59 @@ void grace_cron_clear_daily() {
 }
 
 void grace_cron_loop() {
-    grace_cron_init();
-    uint32_t now = millis();
-    if (now - last_tick_ms < 1000) return;
-    last_tick_ms = now;
+    struct FiredJob {
+        uint32_t id;
+        bool is_daily;
+        String mood;
+        String message;
+    };
+    std::vector<FiredJob> fired;
+    {
+        ScopedCronLock lock;
+        grace_cron_init();
+        uint32_t now = millis();
+        if (now - last_tick_ms < 1000) return;
+        last_tick_ms = now;
 
-    bool synced = grace_cron_is_synced();
-    struct tm tm_info;
-    if (synced && !getLocalTime(&tm_info, 0)) {
-        synced = false;
+        bool synced = grace_cron_is_synced();
+        struct tm tm_info;
+        if (synced && !getLocalTime(&tm_info, 0)) {
+            synced = false;
+        }
+
+        for (size_t i = 0; i < jobs.size();) {
+            CronJob& j = jobs[i];
+            if (!j.is_daily) {
+                if (static_cast<int32_t>(now - j.fire_at_ms) >= 0) {
+                    fired.push_back({j.id, false, j.mood, j.message});
+                    jobs.erase(jobs.begin() + static_cast<ptrdiff_t>(i));
+                    continue;
+                }
+            } else if (synced) {
+                int now_min = tm_info.tm_hour * 60 + tm_info.tm_min;
+                int job_min = j.hour * 60 + j.minute;
+                if (now_min >= job_min && (now_min - job_min) <= 2 &&
+                    j.last_fired_yday != tm_info.tm_yday) {
+                    j.last_fired_yday = tm_info.tm_yday;
+                    fired.push_back({j.id, true, j.mood, j.message});
+                }
+            }
+            ++i;
+        }
     }
 
-    for (size_t i = 0; i < jobs.size();) {
-        CronJob& j = jobs[i];
-        if (!j.is_daily) {
-            if (static_cast<int32_t>(now - j.fire_at_ms) >= 0) {
-                Serial.printf("[cron] timer #%u fired: %s\n", j.id, j.message.c_str());
-                uart_send_emote(j.mood.c_str(), 4000);
-                uart_send_say(j.message.c_str(), 0);
-                jobs.erase(jobs.begin() + static_cast<ptrdiff_t>(i));
-                continue;
-            }
-        } else if (synced) {
-            if (tm_info.tm_hour == j.hour && tm_info.tm_min == j.minute &&
-                j.last_fired_yday != tm_info.tm_yday) {
-                j.last_fired_yday = tm_info.tm_yday;
-                Serial.printf("[cron] daily #%u fired: %s\n", j.id, j.message.c_str());
-                uart_send_emote(j.mood.c_str(), 4000);
-                uart_send_say(j.message.c_str(), 0);
-            }
-        }
-        ++i;
+    for (const auto& f : fired) {
+        Serial.printf("[cron] %s #%u fired: %s\n",
+                      f.is_daily ? "daily" : "timer",
+                      f.id,
+                      f.message.c_str());
+        uart_send_emote(f.mood.c_str(), 4000);
+        uart_send_say(f.message.c_str(), 0);
     }
 }
 
 String grace_cron_list_json() {
+    ScopedCronLock lock;
     grace_cron_init();
     JsonDocument doc;
     bool synced = grace_cron_is_synced();

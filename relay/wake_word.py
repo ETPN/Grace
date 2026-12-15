@@ -92,7 +92,10 @@ class WakeWordGate:
             try:
                 import numpy as np  # type: ignore[import-not-found]
 
-                arr = np.frombuffer(pcm_16k, dtype=np.int16)
+                even_len = len(pcm_16k) & ~1
+                if even_len == 0:
+                    return False
+                arr = np.frombuffer(pcm_16k[:even_len], dtype=np.int16)
                 scores = self._oww_model.predict(arr)
                 return any(float(v) >= self.threshold for v in scores.values())
             except Exception:

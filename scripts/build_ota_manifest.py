@@ -60,12 +60,21 @@ def main() -> int:
     parser.add_argument("--repo", default="ETPN/Grace", help="GitHub owner/repo")
     parser.add_argument("--dist-dir", required=True, help="Directory containing <target>.bin files")
     parser.add_argument("--out", default="", help="Output manifest.json path (default: <dist-dir>/manifest.json)")
+    parser.add_argument(
+        "--require-all",
+        action="store_true",
+        help="Fail unless every target in ALLOWED_TARGETS is present",
+    )
     args = parser.parse_args()
 
     dist_dir = Path(args.dist_dir)
     manifest = build_manifest(args.version, args.tag, args.repo, dist_dir)
     if not manifest["targets"]:
         raise SystemExit(f"No valid .bin files found in {dist_dir}")
+    if args.require_all:
+        missing = sorted(ALLOWED_TARGETS - set(manifest["targets"]))
+        if missing:
+            raise SystemExit(f"Missing required firmware targets: {', '.join(missing)}")
 
     out_path = Path(args.out) if args.out else (dist_dir / "manifest.json")
     out_path.parent.mkdir(parents=True, exist_ok=True)

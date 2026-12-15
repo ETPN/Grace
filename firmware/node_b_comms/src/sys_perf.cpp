@@ -17,6 +17,7 @@ uint8_t total_cpu_pct = 0;
 float cached_temp_c = 0.0f;
 uint32_t last_sample_ms = 0;
 bool hooks_ready = false;
+volatile bool peak_reset_pending = false;
 
 bool IRAM_ATTR idle_hook_c0() {
     idle_cnt[0]++;
@@ -41,8 +42,7 @@ void sys_perf_init() {
 }
 
 void sys_perf_reset_cpu_peak() {
-    peak_idle[0] = 1000;
-    peak_idle[1] = 1000;
+    peak_reset_pending = true;
 }
 
 float sys_perf_get_temp_c() {
@@ -51,26 +51,39 @@ float sys_perf_get_temp_c() {
 
 void sys_perf_loop() {
     uint32_t now = millis();
-    if (now - last_sample_ms < 1000U) {
+    uint32_t dt_ms = now - last_sample_ms;
+    if (dt_ms < 1000U) {
         return;
     }
     last_sample_ms = now;
 
     uint32_t cur0 = idle_cnt[0];
     uint32_t cur1 = idle_cnt[1];
+    if (peak_reset_pending) {
+        peak_reset_pending = false;
+        peak_idle[0] = 1000;
+        peak_idle[1] = 1000;
+        prev_idle[0] = cur0;
+        prev_idle[1] = cur1;
+        return;
+    }
+
     uint32_t d0 = cur0 - prev_idle[0];
     uint32_t d1 = cur1 - prev_idle[1];
     prev_idle[0] = cur0;
     prev_idle[1] = cur1;
 
-    if (d0 > peak_idle[0]) peak_idle[0] = d0;
-    if (d1 > peak_idle[1]) peak_idle[1] = d1;
+    uint32_t rate0 = static_cast<uint32_t>((static_cast<uint64_t>(d0) * 1000ULL) / dt_ms);
+    uint32_t rate1 = static_cast<uint32_t>((static_cast<uint64_t>(d1) * 1000ULL) / dt_ms);
+
+    if (rate0 > peak_idle[0]) peak_idle[0] = rate0;
+    if (rate1 > peak_idle[1]) peak_idle[1] = rate1;
 
     uint32_t p0 = max(peak_idle[0], 1U);
     uint32_t p1 = max(peak_idle[1], 1U);
 
-    int c0 = 100 - static_cast<int>((d0 * 100ULL) / p0);
-    int c1 = 100 - static_cast<int>((d1 * 100ULL) / p1);
+    int c0 = 100 - static_cast<int>((rate0 * 100ULL) / p0);
+    int c1 = 100 - static_cast<int>((rate1 * 100ULL) / p1);
     core_pct[0] = static_cast<uint8_t>(constrain(c0, 0, 100));
     core_pct[1] = static_cast<uint8_t>(constrain(c1, 0, 100));
     total_cpu_pct = static_cast<uint8_t>((core_pct[0] + core_pct[1]) / 2U);

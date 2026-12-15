@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import secrets
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -41,7 +42,10 @@ async def default_http_post_form(
         try:
             with urllib.request.urlopen(req, timeout=15) as resp:
                 raw = resp.read().decode("utf-8", errors="replace")
-                return int(resp.status), json.loads(raw) if raw else {}
+                try:
+                    return int(resp.status), json.loads(raw) if raw else {}
+                except json.JSONDecodeError as exc:
+                    raise OSError(f"Invalid JSON response from {url}") from exc
         except urllib.error.HTTPError as err:
             raw = err.read().decode("utf-8", errors="replace")
             try:
@@ -67,10 +71,16 @@ class MusicAuthManager:
         self._sp_token_path = self._data_dir / ".spotify_oauth.json"
         self._pending_yt: dict[str, Any] | None = None
         self._pending_sp_state: str | None = None
+        self._pending_sp_state_expires: float = 0.0
 
     def _write_json(self, path: Path, data: dict[str, Any]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        if os.name != "nt":
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
 
     def get_status(self) -> dict[str, Any]:
         """Return masked connection & configuration state without ever exposing tokens/secrets."""
@@ -182,6 +192,7 @@ class MusicAuthManager:
         )
         state = secrets.token_urlsafe(16)
         self._pending_sp_state = state
+        self._pending_sp_state_expires = time.monotonic() + 600.0
         params = urllib.parse.urlencode(
             {
                 "client_id": cid,
@@ -203,8 +214,17 @@ class MusicAuthManager:
         """Exchange Spotify OAuth authorization code for access/refresh tokens."""
         if not code.strip():
             raise ValueError("Missing Spotify authorization code")
-        if not self._pending_sp_state or not secrets.compare_digest(state, self._pending_sp_state):
+        if (
+            not self._pending_sp_state
+            or time.monotonic() > self._pending_sp_state_expires
+            or not secrets.compare_digest(state, self._pending_sp_state)
+        ):
+            if self._pending_sp_state and time.monotonic() > self._pending_sp_state_expires:
+                self._pending_sp_state = None
+                self._pending_sp_state_expires = 0.0
             raise ValueError("Invalid Spotify OAuth state")
+        self._pending_sp_state = None
+        self._pending_sp_state_expires = 0.0
 
         cid = os.getenv("SPOTIFY_CLIENT_ID", "").strip()
         csec = os.getenv("SPOTIFY_CLIENT_SECRET", "").strip()
@@ -232,11 +252,11 @@ class MusicAuthManager:
             raise ValueError(str(err))
 
         self._write_json(self._sp_token_path, body)
-        self._pending_sp_state = None
         return {"status": "connected"}
 
     def disconnect_spotify(self) -> dict[str, Any]:
         self._pending_sp_state = None
+        self._pending_sp_state_expires = 0.0
         if self._sp_token_path.exists():
             self._sp_token_path.unlink()
         return {"status": "disconnected"}

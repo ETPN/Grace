@@ -16,7 +16,7 @@ from dotenv import load_dotenv
 import websockets
 from websockets.asyncio.server import ServerConnection, serve
 
-from music import ALLOWED_COOKIE_BROWSERS, ALLOWED_MUSIC_SERVICES, MusicController
+from music import ALLOWED_COOKIE_BROWSERS, ALLOWED_MUSIC_SERVICES, ROBOT_STREAM_SOURCES, MusicController
 from music_auth import MusicAuthManager
 from wake_word import WakeWordGate
 from providers import (
@@ -170,17 +170,19 @@ async def _default_grace_http(
     raw_req = ("\r\n".join(headers) + "\r\n\r\n").encode("ascii") + body_bytes
 
     writer: asyncio.StreamWriter | None = None
-    try:
-        reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=timeout)
+
+    async def _exchange() -> bytes:
+        nonlocal reader, writer
+        reader, writer = await asyncio.open_connection(host, port)
         writer.write(raw_req)
-        await asyncio.wait_for(writer.drain(), timeout=timeout)
-        raw_head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=timeout)
+        await writer.drain()
+        raw_head = await reader.readuntil(b"\r\n\r\n")
         head_lines = raw_head.decode("ascii", errors="replace").split("\r\n")
         if not head_lines or not head_lines[0]:
-            return None
+            return b""
         status_code = int(head_lines[0].split(" ")[1])
         if status_code >= 400:
-            return None
+            return b""
         content_length: int | None = None
         for line in head_lines[1:]:
             if ":" in line:
@@ -188,19 +190,24 @@ async def _default_grace_http(
                 if k.strip().lower() == "content-length":
                     content_length = max(0, min(65536, int(v.strip())))
         if content_length is not None:
-            resp_body = await asyncio.wait_for(reader.readexactly(content_length), timeout=timeout)
-        else:
-            chunks: list[bytes] = []
-            total = 0
-            while total <= 65536:
-                chunk = await asyncio.wait_for(reader.read(4096), timeout=timeout)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > 65536:
-                    return None
-                chunks.append(chunk)
-            resp_body = b"".join(chunks)
+            return await reader.readexactly(content_length)
+        chunks: list[bytes] = []
+        total = 0
+        while total <= 65536:
+            chunk = await reader.read(4096)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > 65536:
+                return b""
+            chunks.append(chunk)
+        return b"".join(chunks)
+
+    reader: asyncio.StreamReader | None = None
+    try:
+        resp_body = await asyncio.wait_for(_exchange(), timeout=timeout)
+        if not resp_body:
+            return None
     except Exception:
         return None
     finally:
@@ -249,6 +256,7 @@ class RelayServer:
 
         self.active_websocket: ServerConnection | None = None
         self.active_music: MusicController | None = None
+        self._discover_lock = asyncio.Lock()
         self.grace_ip: str = _normalize_grace_host(os.getenv("GRACE_IP", ""))
         self.grace_http_online: bool = False
         self.last_stat: dict[str, Any] | None = None
@@ -565,6 +573,10 @@ class RelayServer:
         }
 
     async def discover_grace(self) -> dict[str, Any]:
+        async with self._discover_lock:
+            return await self._discover_grace_locked()
+
+    async def _discover_grace_locked(self) -> dict[str, Any]:
         candidates: list[str] = []
         if self.grace_ip:
             candidates.append(self.grace_ip)
@@ -622,28 +634,41 @@ class RelayServer:
             await self._send_http_command(say_cmd)
         return {"ok": True, "delivered": delivered, "wake_word": self.wake_word.get_status()}
 
-    async def dispatch_music(self, args: dict[str, Any]) -> dict[str, Any]:
-        music = self.active_music
-        temp_music = False
-        if music is None:
-            async def _noop(_pcm: bytes) -> None:
-                return
-            music = self._music_factory(_noop)
-            temp_music = True
+    def _ensure_music(self) -> MusicController:
+        if self.active_music is None:
+            async def _send_pcm(pcm_24k: bytes) -> None:
+                ws = self.active_websocket
+                if ws is not None:
+                    await ws.send(bytes([FRAME_PCM]) + pcm_24k)
 
-        try:
-            result, cmds = await music.handle_tool_call(args, self.next_seq)
-            if self.active_websocket is not None:
-                for cmd in cmds:
-                    try:
-                        await self.active_websocket.send(json.dumps(cmd))
-                    except websockets.ConnectionClosed:
-                        self.active_websocket = None
-                        break
-            return result
-        finally:
-            if temp_music:
-                await music.stop_robot_stream()
+            self.active_music = self._music_factory(_send_pcm)
+        return self.active_music
+
+    async def dispatch_music(self, args: dict[str, Any]) -> dict[str, Any]:
+        music = self._ensure_music()
+        action = ("" if args.get("action") is None else str(args.get("action"))).strip().lower()
+        query = ("" if args.get("query") is None else str(args.get("query"))).strip()
+        source = ("" if args.get("source") is None else str(args.get("source", "auto"))).strip().lower() or "auto"
+        if source == "auto" and music.preferred_service != "auto":
+            source = music.preferred_service
+        if (
+            action == "play"
+            and query
+            and music.output_mode == "robot"
+            and source in ROBOT_STREAM_SOURCES
+            and self.active_websocket is None
+        ):
+            return {"status": "error", "error": "Grace is not connected over WebSocket for robot speaker playback"}
+
+        result, cmds = await music.handle_tool_call(args, self.next_seq)
+        if self.active_websocket is not None:
+            for cmd in cmds:
+                try:
+                    await self.active_websocket.send(json.dumps(cmd))
+                except websockets.ConnectionClosed:
+                    self.active_websocket = None
+                    break
+        return result
 
     async def proxy_grace_api(
         self,
@@ -703,27 +728,43 @@ class RelayServer:
                 {"action": "delete", "id": int(args.get("id", 0) or 0)},
             )
         if name == "get_device_status":
-            perf = await self.proxy_grace_api("GET", "/api/perf")
-            cron = await self.proxy_grace_api("GET", "/api/cron")
-            mem = await self.proxy_grace_api("GET", "/api/memory")
-            return {"ok": True, "perf": perf, "cron": cron, "memories": mem.get("memories", [])}
+            perf, cron, mem = await asyncio.gather(
+                self.proxy_grace_api("GET", "/api/perf"),
+                self.proxy_grace_api("GET", "/api/cron"),
+                self.proxy_grace_api("GET", "/api/memory"),
+            )
+            any_ok = any(r.get("ok") is not False for r in (perf, cron, mem))
+            return {"ok": any_ok, "perf": perf, "cron": cron, "memories": mem.get("memories", [])}
         return {"ok": False, "error": f"Unknown device tool: {name}"}
 
     def _record_incoming_json(self, data: dict[str, Any]) -> None:
+        def _safe_float(val: Any, default: float = 0.0) -> float:
+            try:
+                return float(val or default)
+            except (TypeError, ValueError):
+                return default
+
+        def _safe_int(val: Any, default: int = 0) -> int:
+            try:
+                return int(val or default)
+            except (TypeError, ValueError):
+                return default
+
         t = data.get("t")
         if t == "stat":
             self.last_stat = data
         elif t == "perf":
             self.last_perf = data
-            perf_vbat = float(data.get("vbat", 0.0) or 0.0)
-            if perf_vbat > 0.5 and (not self.last_stat or float(self.last_stat.get("vbat", 0.0) or 0.0) <= 0.5):
+            perf_vbat = _safe_float(data.get("vbat"), 0.0)
+            stat_vbat = _safe_float((self.last_stat or {}).get("vbat"), 0.0)
+            if perf_vbat > 0.5 and (not self.last_stat or stat_vbat <= 0.5):
                 self.last_stat = {**(self.last_stat or {}), "t": "stat", "vbat": perf_vbat}
-            htot = max(1, int(data.get("heap_total", 1) or 1))
-            hused = int(data.get("heap_used", 0) or 0)
+            htot = max(1, _safe_int(data.get("heap_total"), 1))
+            hused = _safe_int(data.get("heap_used"), 0)
             self.perf_history.append({
-                "cpu": int(data.get("cpu_pct", 0) or 0),
+                "cpu": _safe_int(data.get("cpu_pct"), 0),
                 "ram": round((hused / htot) * 100),
-                "temp": float(data.get("temp_c", 0) or 0),
+                "temp": _safe_float(data.get("temp_c"), 0.0),
             })
             if len(self.perf_history) > 30:
                 self.perf_history = self.perf_history[-30:]
@@ -740,7 +781,12 @@ class RelayServer:
             websocket.remote_address,
             resolve_provider_name(self._provider_name),
         )
-        self.active_websocket = websocket
+        prev_ws, self.active_websocket = self.active_websocket, websocket
+        if prev_ws is not None and prev_ws is not websocket:
+            try:
+                await prev_ws.close(1000, "Superseded by new connection")
+            except Exception:
+                pass
         try:
             async with self._session_factory() as ai_session:
                 await self._bridge_session(websocket, ai_session)
@@ -750,6 +796,8 @@ class RelayServer:
         finally:
             if self.active_websocket is websocket:
                 self.active_websocket = None
+                if self.active_music is not None:
+                    await self.active_music.stop_robot_stream()
 
     async def _bridge_session(
         self,
@@ -759,10 +807,7 @@ class RelayServer:
         async def send_pcm_frame(pcm_24k: bytes) -> None:
             await websocket.send(bytes([FRAME_PCM]) + pcm_24k)
 
-        if self.active_music is not None:
-            await self.active_music.stop()
-        music = self._music_factory(send_pcm_frame)
-        self.active_music = music
+        music = self._ensure_music()
 
         async def uplink_loop() -> None:
             async for message in websocket:
@@ -772,7 +817,10 @@ class RelayServer:
                     frame_type = message[0]
                     payload = message[1:]
                     if frame_type == FRAME_PCM:
-                        should_forward, just_woke = self.wake_word.process_pcm(payload)
+                        if self.wake_word.enabled and self.wake_word._oww_model is not None:
+                            should_forward, just_woke = await asyncio.to_thread(self.wake_word.process_pcm, payload)
+                        else:
+                            should_forward, just_woke = self.wake_word.process_pcm(payload)
                         if just_woke:
                             self._record_incoming_json({"t": "evt", "ev": "WAKE_WORD", "phrase": self.wake_word.phrase})
                             self.current_mood = "listening"
@@ -790,6 +838,8 @@ class RelayServer:
                     try:
                         data = json.loads(message)
                     except json.JSONDecodeError:
+                        continue
+                    if not isinstance(data, dict):
                         continue
                     self._record_incoming_json(data)
                     if data.get("t") == "evt":
@@ -857,16 +907,20 @@ class RelayServer:
                 task.cancel()
                 try:
                     await task
-                except asyncio.CancelledError:
+                except (asyncio.CancelledError, websockets.ConnectionClosed):
                     pass
             for task in done:
                 exc = task.exception()
                 if exc is not None and not isinstance(exc, websockets.ConnectionClosed):
                     raise exc
         finally:
-            await music.stop()
-            if self.active_music is music:
-                self.active_music = None
+            for task in (up_task, down_task):
+                if not task.done():
+                    task.cancel()
+                    try:
+                        await task
+                    except (asyncio.CancelledError, websockets.ConnectionClosed):
+                        pass
 
     async def _fallback_loop(self, websocket: ServerConnection) -> None:
         await self._fallback_handler({"type": "session_unavailable", "seq": self.next_seq()})
@@ -876,6 +930,8 @@ class RelayServer:
                     try:
                         data = json.loads(message)
                     except json.JSONDecodeError:
+                        continue
+                    if not isinstance(data, dict):
                         continue
                     self._record_incoming_json(data)
                     if data.get("t") == "evt":

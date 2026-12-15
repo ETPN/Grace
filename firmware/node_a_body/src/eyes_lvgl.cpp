@@ -410,9 +410,20 @@ void eyes_show_text(const char* text, uint32_t duration_ms) {
             }
         }
 
+        if (pos + take < clen) {
+            while (take > 0 && (static_cast<uint8_t>(clean[pos + take]) & 0xC0U) == 0x80U) {
+                take--;
+            }
+            if (take == 0) take = 1;
+        }
         size_t advance = take;
         while (take > 0 && clean[pos + take - 1] == ' ') take--;
-        if (take > CAP_PAGE_BUF - 4) take = CAP_PAGE_BUF - 4;
+        if (take > CAP_PAGE_BUF - 4) {
+            take = CAP_PAGE_BUF - 4;
+            while (take > 0 && (static_cast<uint8_t>(clean[pos + take]) & 0xC0U) == 0x80U) {
+                take--;
+            }
+        }
         memcpy(pages[count], clean + pos, take);
         if (has_more) {
             pages[count][take++] = '.';
@@ -466,7 +477,7 @@ void eyes_show_text(const char* text, uint32_t duration_ms) {
 }
 
 void eyes_update() {
-    uint32_t now = millis();
+    uint32_t now = 0;
 
     char cap_buf[CAP_PAGE_BUF];
     bool cap_dirty = false;
@@ -475,6 +486,7 @@ void eyes_update() {
     uint8_t cap_cnt_snap = 0;
 
     portENTER_CRITICAL(&mood_mux);
+    now = millis();
     EyeMood mood = target_mood;
     uint32_t desired_color = target_color_hex;
     uint32_t interacted_at = last_interaction_ms;

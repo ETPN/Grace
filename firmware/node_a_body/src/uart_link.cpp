@@ -9,7 +9,7 @@
 #include <ArduinoJson.h>
 
 #ifndef FW_VERSION
-#define FW_VERSION "0.2.4"
+#define FW_VERSION "0.2.5"
 #endif
 #ifndef FW_TARGET
 #define FW_TARGET "esp32_wroom_node_a"

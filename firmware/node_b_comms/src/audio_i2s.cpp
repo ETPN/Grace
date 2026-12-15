@@ -127,6 +127,7 @@ size_t audio_read_mic_20ms(int16_t* out_320) {
 }
 
 size_t audio_write_speaker(const uint8_t* pcm, size_t len) {
+    len &= ~static_cast<size_t>(1);
     if (!i2s_ready || !pcm || len == 0) return 0;
     size_t bytes_written = 0;
     i2s_write(I2S_NUM_1, pcm, len, &bytes_written, pdMS_TO_TICKS(50));
@@ -134,6 +135,7 @@ size_t audio_write_speaker(const uint8_t* pcm, size_t len) {
 }
 
 size_t audio_write_speaker_all(const uint8_t* pcm, size_t len) {
+    len &= ~static_cast<size_t>(1);
     if (!i2s_ready || !pcm || len == 0) return 0;
     size_t off = 0;
     uint32_t last_progress = millis();

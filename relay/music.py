@@ -10,6 +10,7 @@ import ipaddress
 import logging
 import os
 import shutil
+import socket
 import sys
 import time
 import urllib.parse
@@ -56,6 +57,21 @@ def scale_pcm16_le(pcm: bytes, gain: float) -> bytes:
     return samples.tobytes()
 
 
+def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        ip = mapped
+    return (
+        ip.is_loopback
+        or ip.is_unspecified
+        or ip.is_link_local
+        or ip.is_private
+        or ip.is_reserved
+        or ip.is_multicast
+        or not ip.is_global
+    )
+
+
 def _validate_http_url(url: str, *, allow_loopback: bool = False) -> str:
     u = url.strip()
     if any(ch.isspace() or ord(ch) < 0x20 for ch in u):
@@ -67,13 +83,22 @@ def _validate_http_url(url: str, *, allow_loopback: bool = False) -> str:
     if not allow_loopback:
         if host == "localhost" or host.endswith(".localhost"):
             raise ValueError("Loopback URLs are not allowed")
+        bare = host.split("%", 1)[0]
         try:
-            ip = ipaddress.ip_address(host.split("%", 1)[0])
-            if ip.is_loopback or ip.is_unspecified or ip.is_link_local:
-                raise ValueError("Loopback or link-local URLs are not allowed")
-        except ValueError as exc:
-            if "not allowed" in str(exc):
-                raise
+            ip = ipaddress.ip_address(bare)
+        except ValueError:
+            ip = None
+        if ip is not None and _is_blocked_ip(ip):
+            raise ValueError("Loopback, private, or link-local URLs are not allowed")
+        if ip is None:
+            # Also catch decimal, octal, or shorthand IPv4 literals like 2130706433 or 127.1
+            try:
+                packed = socket.inet_aton(bare)
+                v4 = ipaddress.IPv4Address(packed)
+                if _is_blocked_ip(v4):
+                    raise ValueError("Loopback, private, or link-local URLs are not allowed")
+            except OSError:
+                pass
     return u
 
 
@@ -116,8 +141,11 @@ def send_windows_media_key(action: str) -> bool:
 
 
 def _is_youtube_url(url: str) -> bool:
-    low = url.lower()
-    return "youtube.com/" in low or "youtu.be/" in low or "music.youtube.com/" in low
+    try:
+        host = (urllib.parse.urlparse(url).hostname or "").rstrip(".").lower()
+    except ValueError:
+        return False
+    return host in ("youtu.be", "youtube.com") or host.endswith(".youtube.com")
 
 
 def build_ytdlp_command(
@@ -184,7 +212,8 @@ async def default_stream_factory(
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=15.0)
         except BaseException:
             if proc.returncode is None:
-                proc.kill()
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    proc.kill()
                 await proc.wait()
             raise
         if proc.returncode != 0 or not stdout.strip():
@@ -214,19 +243,30 @@ async def default_stream_factory(
     try:
         assert ff.stdout is not None
         carry = b""
+        next_tick: float | None = None
         while True:
             raw = await ff.stdout.read(PCM_CHUNK_BYTES)
             if not raw:
                 break
-            buf = carry + raw
-            usable = len(buf) - (len(buf) % 2)
-            carry = buf[usable:]
-            if usable > 0:
-                yield buf[:usable]
-            await asyncio.sleep(0.02)
+            carry += raw
+            while len(carry) >= PCM_CHUNK_BYTES:
+                frame = carry[:PCM_CHUNK_BYTES]
+                carry = carry[PCM_CHUNK_BYTES:]
+                yield frame
+                now = time.monotonic()
+                if next_tick is None or (now - next_tick) > 0.2:
+                    next_tick = now
+                next_tick += PCM_CHUNK_BYTES / 48000.0
+                delay = next_tick - time.monotonic()
+                if delay > 0:
+                    await asyncio.sleep(delay)
+        tail = len(carry) & ~1
+        if tail > 0:
+            yield carry[:tail]
     finally:
         if ff.returncode is None:
-            ff.kill()
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                ff.kill()
             await ff.wait()
 
 
@@ -322,7 +362,8 @@ class MusicController:
             return {"status": "ok", "output": self.output_mode}, cmds
 
         if action == "set_volume":
-            vol = int(args.get("volume", self.volume))
+            vol_raw = args.get("volume")
+            vol = self.volume if vol_raw is None else int(vol_raw)
             self.volume = max(0, min(100, vol))
             return {"status": "ok", "volume": self.volume}, cmds
 

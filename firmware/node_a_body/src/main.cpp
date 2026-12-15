@@ -38,6 +38,9 @@ void task_pet_bt(void* param) {
             last_interact = g_state.last_interaction_ms;
             now = millis();
             xSemaphoreGive(g_state.mutex);
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
         }
 
         if (mode == RobotMode::OFFLINE_PET && !uart_ota_is_active()) {
