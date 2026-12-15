@@ -6,16 +6,25 @@
 
 #include <WiFi.h>
 #include <WebSocketsClient.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 
 namespace {
 
 WebSocketsClient ws;
+SemaphoreHandle_t ws_mutex = nullptr;
 volatile bool ws_enabled = false;
 volatile bool ws_connected = false;
 uint32_t last_net_hb_ms = 0;
 uint32_t last_perf_ms = 0;
 
 uint8_t tx_pcm_buf[1 + MIC_CHUNK_SAMPLES * sizeof(int16_t)];
+
+void ensure_ws_mutex() {
+    if (!ws_mutex) {
+        ws_mutex = xSemaphoreCreateRecursiveMutex();
+    }
+}
 
 void on_ws_event(WStype_t type, uint8_t* payload, size_t length) {
     switch (type) {
@@ -50,31 +59,40 @@ void on_ws_event(WStype_t type, uint8_t* payload, size_t length) {
 } // namespace
 
 void ws_client_init(const char* host, uint16_t port, const char* path) {
-    if (ws_enabled) {
-        ws.disconnect();
-        ws_connected = false;
+    ensure_ws_mutex();
+    if (ws_mutex && xSemaphoreTakeRecursive(ws_mutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+        if (ws_enabled) {
+            ws.disconnect();
+            ws_connected = false;
+        }
+        if (!host || host[0] == '\0') {
+            ws_enabled = false;
+            xSemaphoreGiveRecursive(ws_mutex);
+            return;
+        }
+        ws_enabled = true;
+        ws.begin(host, port, path);
+        ws.onEvent(on_ws_event);
+        ws.setReconnectInterval(3000);
+        ws.enableHeartbeat(15000, 3000, 2);
+        xSemaphoreGiveRecursive(ws_mutex);
     }
-    if (!host || host[0] == '\0') {
-        ws_enabled = false;
-        return;
-    }
-    ws_enabled = true;
-    ws.begin(host, port, path);
-    ws.onEvent(on_ws_event);
-    ws.setReconnectInterval(3000);
-    ws.enableHeartbeat(15000, 3000, 2);
 }
 
 void ws_client_loop() {
     if (!ws_enabled) return;
-    ws.loop();
+    ensure_ws_mutex();
+    if (ws_mutex && xSemaphoreTakeRecursive(ws_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+        ws.loop();
+        xSemaphoreGiveRecursive(ws_mutex);
+    }
 
     uint32_t now = millis();
-    if (ws_connected && (now - last_net_hb_ms >= NET_HEARTBEAT_MS)) {
+    if (ws_client_is_connected() && (now - last_net_hb_ms >= NET_HEARTBEAT_MS)) {
         last_net_hb_ms = now;
         ws_send_net_status(true);
     }
-    if (ws_connected && (now - last_perf_ms >= 2000U)) {
+    if (ws_client_is_connected() && (now - last_perf_ms >= 2000U)) {
         last_perf_ms = now;
         ws_send_text_line(sys_perf_json().c_str());
     }
@@ -87,9 +105,13 @@ bool ws_client_is_connected() {
 bool ws_send_pcm_frame(const int16_t* samples, size_t sample_count) {
     if (!ws_client_is_connected() || !samples || sample_count == 0) return false;
     if (sample_count > MIC_CHUNK_SAMPLES) sample_count = MIC_CHUNK_SAMPLES;
+    ensure_ws_mutex();
+    if (!ws_mutex || xSemaphoreTakeRecursive(ws_mutex, pdMS_TO_TICKS(20)) != pdTRUE) return false;
     tx_pcm_buf[0] = WS_FRAME_PCM;
     memcpy(tx_pcm_buf + 1, samples, sample_count * sizeof(int16_t));
-    return ws.sendBIN(tx_pcm_buf, 1 + sample_count * sizeof(int16_t));
+    bool ok = ws.sendBIN(tx_pcm_buf, 1 + sample_count * sizeof(int16_t));
+    xSemaphoreGiveRecursive(ws_mutex);
+    return ok;
 }
 
 bool ws_send_jpeg_frame(const uint8_t* jpeg, size_t len) {
@@ -101,14 +123,23 @@ bool ws_send_jpeg_frame(const uint8_t* jpeg, size_t len) {
     if (!frame) return false;
     frame[0] = WS_FRAME_JPEG;
     memcpy(frame + 1, jpeg, len);
-    bool ok = ws.sendBIN(frame, 1 + len);
+    ensure_ws_mutex();
+    bool ok = false;
+    if (ws_mutex && xSemaphoreTakeRecursive(ws_mutex, pdMS_TO_TICKS(20)) == pdTRUE) {
+        ok = ws.sendBIN(frame, 1 + len);
+        xSemaphoreGiveRecursive(ws_mutex);
+    }
     free(frame);
     return ok;
 }
 
 bool ws_send_text_line(const char* line) {
     if (!ws_client_is_connected() || !line) return false;
-    return ws.sendTXT(line);
+    ensure_ws_mutex();
+    if (!ws_mutex || xSemaphoreTakeRecursive(ws_mutex, pdMS_TO_TICKS(20)) != pdTRUE) return false;
+    bool ok = ws.sendTXT(line);
+    xSemaphoreGiveRecursive(ws_mutex);
+    return ok;
 }
 
 void ws_send_net_status(bool online) {

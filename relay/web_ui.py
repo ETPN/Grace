@@ -1060,17 +1060,37 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         if (dclk) dclk.checked = !!dp.desk_clock;
         const mEl = document.getElementById("gmem-list");
         const items = mm.memories || [];
-        mEl.innerHTML = items.length
-          ? items.map(x => `<div class="between"><span><b>${x.key}</b>: ${x.value}</span><button onclick="delGraceMem('${x.key}')">x</button></div>`).join("")
-          : "No memories saved on Grace.";
+        mEl.textContent = "";
+        if (!items.length) {
+          mEl.textContent = "No memories saved on Grace.";
+        } else {
+          items.forEach(x => {
+            const row = document.createElement("div"); row.className = "between";
+            const span = document.createElement("span");
+            const b = document.createElement("b"); b.textContent = String(x.key || "");
+            span.appendChild(b);
+            span.appendChild(document.createTextNode(": " + String(x.value || "")));
+            const btn = document.createElement("button"); btn.textContent = "x";
+            btn.addEventListener("click", () => delGraceMem(String(x.key || "")));
+            row.appendChild(span); row.appendChild(btn); mEl.appendChild(row);
+          });
+        }
         const cEl = document.getElementById("gcron-list");
         const jobs = cr.jobs || [];
-        cEl.innerHTML = jobs.length
-          ? jobs.map(j => {
-              const when = j.kind === "daily" ? (String(j.hour).padStart(2,"0")+":"+String(j.minute).padStart(2,"0")+" daily") : (j.remaining_s+"s left");
-              return `<div class="between"><span>#${j.id} [${when}] ${j.message}</span><button onclick="delGraceCron(${j.id})">x</button></div>`;
-            }).join("")
-          : "No active timers or schedules.";
+        cEl.textContent = "";
+        if (!jobs.length) {
+          cEl.textContent = "No active timers or schedules.";
+        } else {
+          jobs.forEach(j => {
+            const when = j.kind === "daily" ? (String(j.hour).padStart(2,"0")+":"+String(j.minute).padStart(2,"0")+" daily") : (j.remaining_s+"s left");
+            const row = document.createElement("div"); row.className = "between";
+            const span = document.createElement("span");
+            span.textContent = `#${j.id} [${when}] ${String(j.message || "")}`;
+            const btn = document.createElement("button"); btn.textContent = "x";
+            btn.addEventListener("click", () => delGraceCron(j.id));
+            row.appendChild(span); row.appendChild(btn); cEl.appendChild(row);
+          });
+        }
       } catch (e) { if (msg) msg.textContent = "Could not sync with Grace."; }
     }
     async function setGracePower(profile) { await api("/api/grace/power", {profile}); loadGraceExtras(); }
@@ -1134,9 +1154,7 @@ def _http_response(status: int, reason: str, content_type: str, body: bytes) -> 
         f"HTTP/1.1 {status} {reason}\r\n"
         f"Content-Type: {content_type}\r\n"
         f"Content-Length: {len(body)}\r\n"
-        "Access-Control-Allow-Origin: *\r\n"
-        "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
-        "Access-Control-Allow-Headers: Content-Type\r\n"
+        "X-Content-Type-Options: nosniff\r\n"
         "Cache-Control: no-store\r\n"
         "Connection: close\r\n"
         "\r\n"
@@ -1172,11 +1190,28 @@ async def _handle_http_client(
         query_params = urllib.parse.parse_qs(query_str)
 
         content_length = 0
+        content_type = ""
         for line in lines[1:]:
             if ":" in line:
                 k, v = line.split(":", 1)
-                if k.strip().lower() == "content-length":
-                    content_length = max(0, min(65536, int(v.strip())))
+                kl = k.strip().lower()
+                if kl == "content-type":
+                    content_type = v.strip().lower()
+                elif kl == "content-length":
+                    try:
+                        content_length = int(v.strip())
+                    except ValueError:
+                        writer.write(_json_response(400, "Bad Request", {"error": "Invalid Content-Length"}))
+                        await writer.drain()
+                        return
+                    if content_length < 0:
+                        writer.write(_json_response(400, "Bad Request", {"error": "Invalid Content-Length"}))
+                        await writer.drain()
+                        return
+                    if content_length > 65536:
+                        writer.write(_json_response(413, "Payload Too Large", {"error": "Payload too large"}))
+                        await writer.drain()
+                        return
 
         body_bytes = b""
         if content_length > 0:
@@ -1234,76 +1269,80 @@ async def _handle_http_client(
             "/api/music/auth/spotify/start",
             "/api/music/auth/spotify/disconnect",
         ):
+            if not content_type.startswith("application/json"):
+                writer.write(_json_response(415, "Unsupported Media Type", {"error": "Content-Type must be application/json"}))
+                await writer.drain()
+                return
             try:
                 payload = json.loads(body_bytes.decode("utf-8") or "{}")
-            except json.JSONDecodeError:
+            except (UnicodeDecodeError, json.JSONDecodeError):
                 writer.write(_json_response(400, "Bad Request", {"error": "Invalid JSON"}))
                 await writer.drain()
                 return
+            if not isinstance(payload, dict):
+                writer.write(_json_response(400, "Bad Request", {"error": "JSON body must be an object"}))
+                await writer.drain()
+                return
 
-            if path == "/api/config":
-                writer.write(_json_response(200, "OK", relay.update_config(payload)))
-            elif path == "/api/command":
-                try:
+            try:
+                if path == "/api/config":
+                    writer.write(_json_response(200, "OK", relay.update_config(payload)))
+                elif path == "/api/command":
                     writer.write(_json_response(200, "OK", await relay.dispatch_command(payload)))
-                except ValueError as err:
-                    writer.write(_json_response(400, "Bad Request", {"error": str(err)}))
-            elif path == "/api/wake":
-                writer.write(_json_response(200, "OK", await relay.trigger_wake()))
-            elif path == "/api/music":
-                writer.write(_json_response(200, "OK", await relay.dispatch_music(payload)))
-            elif path == "/api/grace/connect":
-                writer.write(_json_response(200, "OK", await relay.connect_grace(str(payload.get("host", "")))))
-            elif path == "/api/grace/discover":
-                writer.write(_json_response(200, "OK", await relay.discover_grace()))
-            elif path in (
-                "/api/grace/memory",
-                "/api/grace/cron",
-                "/api/grace/power",
-                "/api/grace/display",
-                "/api/grace/backup",
-            ):
-                grace_path = path.replace("/api/grace/", "/api/", 1)
-                writer.write(_json_response(200, "OK", await relay.proxy_grace_api("POST", grace_path, payload)))
-            elif path == "/api/music/auth/ytmusic/start":
-                cid = str(payload.get("client_id", ""))
-                csec = str(payload.get("client_secret", ""))
-                relay.persist_music_oauth_client("ytmusic", cid, csec)
-                try:
+                elif path == "/api/wake":
+                    writer.write(_json_response(200, "OK", await relay.trigger_wake()))
+                elif path == "/api/music":
+                    writer.write(_json_response(200, "OK", await relay.dispatch_music(payload)))
+                elif path == "/api/grace/connect":
+                    writer.write(_json_response(200, "OK", await relay.connect_grace(str(payload.get("host", "")))))
+                elif path == "/api/grace/discover":
+                    writer.write(_json_response(200, "OK", await relay.discover_grace()))
+                elif path in (
+                    "/api/grace/memory",
+                    "/api/grace/cron",
+                    "/api/grace/power",
+                    "/api/grace/display",
+                    "/api/grace/backup",
+                ):
+                    grace_path = path.replace("/api/grace/", "/api/", 1)
+                    writer.write(_json_response(200, "OK", await relay.proxy_grace_api("POST", grace_path, payload)))
+                elif path == "/api/music/auth/ytmusic/start":
+                    cid = str(payload.get("client_id", ""))
+                    csec = str(payload.get("client_secret", ""))
+                    relay.persist_music_oauth_client("ytmusic", cid, csec)
                     writer.write(_json_response(200, "OK", await relay.music_auth.start_ytmusic_device_login(cid, csec)))
-                except ValueError as err:
-                    writer.write(_json_response(400, "Bad Request", {"error": str(err)}))
-            elif path == "/api/music/auth/ytmusic/poll":
-                writer.write(_json_response(200, "OK", await relay.music_auth.poll_ytmusic_device_login()))
-            elif path == "/api/music/auth/ytmusic/disconnect":
-                writer.write(_json_response(200, "OK", relay.music_auth.disconnect_ytmusic()))
-            elif path == "/api/music/auth/browser/connect":
-                browser = str(payload.get("browser", "")).strip().lower()
-                if browser not in ALLOWED_COOKIE_BROWSERS:
-                    writer.write(_json_response(400, "Bad Request", {"error": f"Unsupported browser: {browser}"}))
-                else:
-                    relay.update_config({"music_service": "ytmusic", "music_cookies_browser": browser})
-                    msg = (
-                        f"Opened YouTube Music — sign into your Google account in {browser.capitalize()} if you aren't already, then come back here."
-                        if browser
-                        else "Switched to free YouTube (no account sign-in)."
-                    )
-                    writer.write(_json_response(200, "OK", {
-                        "status": "connected" if browser else "disconnected",
-                        "browser": browser,
-                        "url": "https://music.youtube.com" if browser else "",
-                        "message": msg,
-                    }))
-            elif path == "/api/music/auth/spotify/start":
-                cid = str(payload.get("client_id", ""))
-                csec = str(payload.get("client_secret", ""))
-                relay.persist_music_oauth_client("spotify", cid, csec)
-                try:
+                elif path == "/api/music/auth/ytmusic/poll":
+                    writer.write(_json_response(200, "OK", await relay.music_auth.poll_ytmusic_device_login()))
+                elif path == "/api/music/auth/ytmusic/disconnect":
+                    writer.write(_json_response(200, "OK", relay.music_auth.disconnect_ytmusic()))
+                elif path == "/api/music/auth/browser/connect":
+                    browser = str(payload.get("browser", "")).strip().lower()
+                    if browser not in ALLOWED_COOKIE_BROWSERS:
+                        writer.write(_json_response(400, "Bad Request", {"error": f"Unsupported browser: {browser}"}))
+                    else:
+                        relay.update_config({"music_service": "ytmusic", "music_cookies_browser": browser})
+                        msg = (
+                            f"Opened YouTube Music — sign into your Google account in {browser.capitalize()} if you aren't already, then come back here."
+                            if browser
+                            else "Switched to free YouTube (no account sign-in)."
+                        )
+                        writer.write(_json_response(200, "OK", {
+                            "status": "connected" if browser else "disconnected",
+                            "browser": browser,
+                            "url": "https://music.youtube.com" if browser else "",
+                            "message": msg,
+                        }))
+                elif path == "/api/music/auth/spotify/start":
+                    cid = str(payload.get("client_id", ""))
+                    csec = str(payload.get("client_secret", ""))
+                    relay.persist_music_oauth_client("spotify", cid, csec)
                     writer.write(_json_response(200, "OK", relay.music_auth.start_spotify_login(cid, csec)))
-                except ValueError as err:
-                    writer.write(_json_response(400, "Bad Request", {"error": str(err)}))
-            else:
-                writer.write(_json_response(200, "OK", relay.music_auth.disconnect_spotify()))
+                else:
+                    writer.write(_json_response(200, "OK", relay.music_auth.disconnect_spotify()))
+            except (ValueError, TypeError) as err:
+                writer.write(_json_response(400, "Bad Request", {"error": str(err)}))
+            except OSError as err:
+                writer.write(_json_response(502, "Bad Gateway", {"error": str(err)}))
         else:
             writer.write(_json_response(404, "Not Found", {"error": "Not found"}))
 
@@ -1322,7 +1361,7 @@ async def _handle_http_client(
 
 async def start_web_dashboard(
     relay: RelayServer,
-    host: str = "0.0.0.0",
+    host: str = "127.0.0.1",
     port: int = 8080,
 ) -> asyncio.Server:
     """Start the asyncio HTTP web dashboard server."""

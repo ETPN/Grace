@@ -59,6 +59,7 @@ bool audio_i2s_init() {
         return false;
     }
     if (i2s_set_pin(I2S_NUM_0, &mic_pins) != ESP_OK) {
+        i2s_driver_uninstall(I2S_NUM_0);
         return false;
     }
 
@@ -82,9 +83,12 @@ bool audio_i2s_init() {
     amp_pins.data_in_num = I2S_PIN_NO_CHANGE;
 
     if (i2s_driver_install(I2S_NUM_1, &amp_cfg, 0, nullptr) != ESP_OK) {
+        i2s_driver_uninstall(I2S_NUM_0);
         return false;
     }
     if (i2s_set_pin(I2S_NUM_1, &amp_pins) != ESP_OK) {
+        i2s_driver_uninstall(I2S_NUM_1);
+        i2s_driver_uninstall(I2S_NUM_0);
         return false;
     }
 
@@ -97,7 +101,7 @@ bool audio_i2s_is_ready() {
 }
 
 size_t audio_read_mic_20ms(int16_t* out_320) {
-    if (!out_320) return 0;
+    if (!i2s_ready || !out_320) return 0;
     size_t bytes_read = 0;
     esp_err_t err = i2s_read(
         I2S_NUM_0,
@@ -113,17 +117,37 @@ size_t audio_read_mic_20ms(int16_t* out_320) {
     size_t samples = bytes_read / sizeof(int32_t);
     if (samples > MIC_CHUNK_SAMPLES) samples = MIC_CHUNK_SAMPLES;
     for (size_t i = 0; i < samples; ++i) {
-        // INMP441 outputs 24-bit left-justified in 32-bit slot; shift to 16-bit signed PCM
-        out_320[i] = static_cast<int16_t>(mic_raw_buf[i] >> 14);
+        // INMP441 outputs 24-bit left-justified in 32-bit slot; shift to 16-bit signed PCM with saturation
+        int32_t s = mic_raw_buf[i] >> 14;
+        if (s > 32767) s = 32767;
+        else if (s < -32768) s = -32768;
+        out_320[i] = static_cast<int16_t>(s);
     }
     return samples;
 }
 
 size_t audio_write_speaker(const uint8_t* pcm, size_t len) {
-    if (!pcm || len == 0) return 0;
+    if (!i2s_ready || !pcm || len == 0) return 0;
     size_t bytes_written = 0;
     i2s_write(I2S_NUM_1, pcm, len, &bytes_written, pdMS_TO_TICKS(50));
     return bytes_written;
+}
+
+size_t audio_write_speaker_all(const uint8_t* pcm, size_t len) {
+    if (!i2s_ready || !pcm || len == 0) return 0;
+    size_t off = 0;
+    uint32_t last_progress = millis();
+    while (off < len) {
+        size_t written = 0;
+        esp_err_t err = i2s_write(I2S_NUM_1, pcm + off, len - off, &written, pdMS_TO_TICKS(50));
+        if (written > 0) {
+            off += written;
+            last_progress = millis();
+        } else if (err != ESP_OK || (millis() - last_progress) > 2000U) {
+            break;
+        }
+    }
+    return off;
 }
 
 void audio_play_chime(bool ascending) {

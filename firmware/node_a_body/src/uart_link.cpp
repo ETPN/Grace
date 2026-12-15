@@ -17,15 +17,20 @@
 
 namespace {
 
-char rx_line[768];
+char rx_line[1088];
 size_t rx_len = 0;
+bool rx_overflow = false;
 char usb_line[256];
 size_t usb_len = 0;
+bool usb_overflow = false;
 
 bool parse_hex_color(const char* hex, uint32_t& out) {
     if (!hex) return false;
     if (hex[0] == '#') hex++;
     if (strlen(hex) != 6) return false;
+    for (int i = 0; i < 6; ++i) {
+        if (!isxdigit(static_cast<unsigned char>(hex[i]))) return false;
+    }
     char* end = nullptr;
     unsigned long val = strtoul(hex, &end, 16);
     if (!end || *end != '\0') return false;
@@ -51,15 +56,20 @@ void handle_command_line(const char* line) {
     }
 
     uint32_t now = millis();
+    const bool is_interactive = (strcmp(op, "net") != 0 && strncmp(op, "ota_", 4) != 0);
     if (xSemaphoreTake(g_state.mutex, pdMS_TO_TICKS(5)) == pdTRUE) {
         g_state.last_net_hb_ms = now;
-        g_state.last_interaction_ms = now;
+        if (is_interactive) {
+            g_state.last_interaction_ms = now;
+        }
         xSemaphoreGive(g_state.mutex);
     }
 
     if (strcmp(op, "emote") == 0) {
+        if (uart_ota_is_active()) return;
         const char* val = doc["val"] | "neutral";
-        uint32_t ms = doc["ms"] | 0;
+        int32_t raw_ms = doc["ms"] | 0;
+        uint32_t ms = (raw_ms > 0) ? static_cast<uint32_t>(raw_ms) : 0U;
         const char* color_str = doc["color"] | nullptr;
         uint32_t rgb = 0;
         if (color_str && parse_hex_color(color_str, rgb)) {
@@ -79,19 +89,24 @@ void handle_command_line(const char* line) {
         }
         int l = doc["l"] | 0;
         int r = doc["r"] | 0;
-        uint32_t ms = doc["ms"] | 200;
+        int32_t raw_ms = doc["ms"] | 200;
+        uint32_t ms = (raw_ms > 0) ? static_cast<uint32_t>(raw_ms) : 1U;
         motion_drive(l, r, ms);
     } else if (strcmp(op, "head") == 0) {
+        if (uart_ota_is_active()) return;
         int deg = doc["deg"] | 0;
         motion_set_head(deg);
     } else if (strcmp(op, "lift") == 0) {
+        if (uart_ota_is_active()) return;
         int deg = doc["deg"] | 0;
         motion_set_lift(deg);
     } else if (strcmp(op, "stop") == 0) {
         motion_stop();
     } else if (strcmp(op, "say") == 0) {
+        if (uart_ota_is_active()) return;
         const char* txt = doc["text"] | "";
-        uint32_t ms = doc["ms"] | 0;
+        int32_t raw_ms = doc["ms"] | 0;
+        uint32_t ms = (raw_ms > 0) ? static_cast<uint32_t>(raw_ms) : 0U;
         eyes_show_text(txt, ms);
     } else if (strcmp(op, "ota_begin") == 0) {
         uint32_t sz = doc["size"] | 0U;
@@ -209,38 +224,44 @@ void task_uart(void* param) {
     uint32_t last_stat_ms = 0;
 
     for (;;) {
-        while (Serial1.available() > 0) {
+        size_t budget = 1024;
+        while (budget-- > 0 && Serial1.available() > 0) {
             int c = Serial1.read();
             if (c < 0) break;
             if (c == '\n') {
-                rx_line[rx_len] = '\0';
-                if (rx_len > 0) {
+                if (!rx_overflow && rx_len > 0) {
+                    rx_line[rx_len] = '\0';
                     handle_command_line(rx_line);
                 }
                 rx_len = 0;
-            } else if (c != '\r') {
+                rx_overflow = false;
+            } else if (c != '\r' && !rx_overflow) {
                 if (rx_len < sizeof(rx_line) - 1) {
                     rx_line[rx_len++] = static_cast<char>(c);
                 } else {
-                    rx_len = 0; // Overflow guard: drop malformed line
+                    rx_len = 0;
+                    rx_overflow = true;
                 }
             }
         }
 
-        while (Serial.available() > 0) {
+        size_t usb_budget = 256;
+        while (usb_budget-- > 0 && Serial.available() > 0) {
             int c = Serial.read();
             if (c < 0) break;
             if (c == '\n') {
-                usb_line[usb_len] = '\0';
-                if (usb_len > 0) {
+                if (!usb_overflow && usb_len > 0) {
+                    usb_line[usb_len] = '\0';
                     handle_usb_bench_line(usb_line);
                 }
                 usb_len = 0;
-            } else if (c != '\r') {
+                usb_overflow = false;
+            } else if (c != '\r' && !usb_overflow) {
                 if (usb_len < sizeof(usb_line) - 1) {
                     usb_line[usb_len++] = static_cast<char>(c);
                 } else {
                     usb_len = 0;
+                    usb_overflow = true;
                 }
             }
         }

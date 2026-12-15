@@ -68,15 +68,27 @@ bool uart_ota_is_active() {
 }
 
 void uart_ota_handle_begin(uint32_t size, const char* sha256_hex) {
+    g_ota_active = true;
     motion_stop();
-    cleanup_ota();
+    if (g_sha_initialized) {
+        mbedtls_sha256_free(&g_sha_ctx);
+        g_sha_initialized = false;
+    }
+    Update.abort();
+    g_expected_size = 0;
+    g_received_bytes = 0;
+    g_expected_idx = 0;
+    g_last_pct_shown = -1;
+    g_expected_sha256[0] = '\0';
 
     if (size == 0 || !is_valid_sha256_hex(sha256_hex)) {
+        g_ota_active = false;
         send_ota_ack(false, -1, "invalid begin args");
         return;
     }
 
     if (!Update.begin(size, U_FLASH)) {
+        g_ota_active = false;
         send_ota_ack(false, -1, "Update.begin failed");
         return;
     }
@@ -94,7 +106,6 @@ void uart_ota_handle_begin(uint32_t size, const char* sha256_hex) {
         g_expected_sha256[i] = static_cast<char>(tolower(static_cast<unsigned char>(sha256_hex[i])));
     }
     g_expected_sha256[64] = '\0';
-    g_ota_active = true;
 
     eyes_show_text("Updating A: 0%", 0);
     send_ota_ack(true, -1, "ready");
@@ -113,7 +124,7 @@ void uart_ota_handle_chunk(int32_t idx, const char* b64_data) {
         return;
     }
     if (idx != g_expected_idx) {
-        send_ota_ack(false, g_expected_idx, "seq mismatch");
+        send_ota_ack(false, idx, "seq mismatch");
         return;
     }
     if (!b64_data || b64_data[0] == '\0') {
@@ -194,13 +205,12 @@ void uart_ota_handle_end() {
     }
 
     if (!Update.end(true)) {
-        g_ota_active = false;
+        cleanup_ota();
         eyes_show_text("OTA commit failed", 3000);
         send_ota_ack(false, -2, "Update.end failed");
         return;
     }
 
-    g_ota_active = false;
     eyes_show_text("Updated! Rebooting...", 0);
     send_ota_ack(true, -2, "rebooting");
     delay(250);

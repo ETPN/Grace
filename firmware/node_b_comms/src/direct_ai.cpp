@@ -1,6 +1,7 @@
 #include "direct_ai.h"
 #include "grace_cron.h"
 #include "grace_memory.h"
+#include "grace_tls.h"
 #include "grace_voice.h"
 #include "setup_portal.h"
 #include "sys_perf.h"
@@ -16,7 +17,7 @@
 namespace {
 
 constexpr int MAX_TOOL_TURNS = 4;
-constexpr uint32_t DIRECT_HB_INTERVAL_MS = 10000;
+constexpr uint32_t DIRECT_HB_INTERVAL_MS = 2000;
 uint32_t last_direct_hb_ms = 0;
 
 struct ToolDef {
@@ -41,7 +42,7 @@ void populate_tool_schema(const char* name, JsonObject schema) {
     if (strcmp(name, "set_expression") == 0) {
         JsonObject p1 = props["mood"].to<JsonObject>();
         p1["type"] = "string";
-        p1["description"] = "One of: neutral, happy, curious, listening, speaking, sleepy, startled, angry, love, sad, frustrated, hungry";
+        p1["description"] = "One of: neutral, happy, excited, curious, confused, listening, speaking, sleepy, startled, angry, love, sad, frustrated, hungry";
         JsonObject p2 = props["color"].to<JsonObject>();
         p2["type"] = "string";
         p2["description"] = "Optional hex color like #00E5FF";
@@ -252,7 +253,7 @@ String apply_inline_mood_and_clean(String text) {
 bool https_post_json(const String& url, const char* auth_header_name, const String& auth_header_val,
                      bool is_anthropic, const String& payload, int& out_code, String& out_body) {
     WiFiClientSecure client;
-    client.setInsecure();
+    client.setCACert(kGraceRootCAs);
     HTTPClient http;
     http.setTimeout(20000);
     if (!http.begin(client, url)) {
@@ -434,12 +435,13 @@ bool base64_encode_psram(const uint8_t* data, size_t len, String& out) {
     if (!b64) return false;
     size_t olen = 0;
     int rc = mbedtls_base64_encode(b64, max_b64, &olen, data, len);
-    if (rc == 0) {
-        out.reserve(olen + 1);
+    bool ok = false;
+    if (rc == 0 && out.reserve(olen + 1)) {
         out.concat(reinterpret_cast<const char*>(b64), olen);
+        ok = true;
     }
     free(b64);
-    return rc == 0;
+    return ok;
 }
 
 String transcribe_openai_whisper(const DeviceConfig& cfg, const uint8_t* wav, size_t wav_len) {
@@ -467,7 +469,7 @@ String transcribe_openai_whisper(const DeviceConfig& cfg, const uint8_t* wav, si
     memcpy(body + head.length() + wav_len, tail.c_str(), tail.length());
 
     WiFiClientSecure client;
-    client.setInsecure();
+    client.setCACert(kGraceRootCAs);
     HTTPClient http;
     http.setTimeout(25000);
     String transcript;
@@ -553,7 +555,7 @@ String direct_ai_prompt(const char* text) {
         return err;
     }
 
-    uart_send_emote("curious", 15000);
+    uart_send_emote("curious", 5000);
     String reply;
     if (cfg.ai_provider == "anthropic") {
         reply = post_anthropic(cfg, String(text));
@@ -582,7 +584,7 @@ String direct_ai_prompt_audio(const uint8_t* wav_bytes, size_t wav_len) {
         return "";
     }
 
-    uart_send_emote("curious", 15000);
+    uart_send_emote("curious", 5000);
     String reply;
     if (cfg.ai_provider == "openai") {
         String transcript = transcribe_openai_whisper(cfg, wav_bytes, wav_len);

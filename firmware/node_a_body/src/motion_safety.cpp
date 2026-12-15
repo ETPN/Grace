@@ -7,7 +7,13 @@
 
 #include <Wire.h>
 #include <VL53L0X.h>
+#include <hal/gpio_ll.h>
+#include <soc/gpio_struct.h>
 #include <math.h>
+
+#if defined(CONFIG_IDF_TARGET_ESP32S3) && CLIFF_SENSORS_ENABLED && (CLIFF_SENSOR_MODE == CLIFF_MODE_TK57_ANALOG)
+#error "PIN_CLIFF_FL (GPIO 39) on ESP32-S3 does not support ADC; disable CLIFF_MODE_TK57_ANALOG or move to ADC1"
+#endif
 
 namespace {
 
@@ -26,16 +32,23 @@ constexpr uint8_t CH_VIBE   = 5;
 constexpr uint8_t CH_BUZZER = 6;
 
 portMUX_TYPE drive_mux = portMUX_INITIALIZER_UNLOCKED;
+portMUX_TYPE cliff_isr_mux = portMUX_INITIALIZER_UNLOCKED;
+volatile bool g_safety_override_fast = false;
 int cur_left_cmd = 0;
 int cur_right_cmd = 0;
 uint32_t drive_stop_at_ms = 0;
 uint32_t purr_stop_at_ms = 0;
+
+uint8_t chirp_step = 0;
+uint32_t chirp_f2 = 0;
+uint32_t chirp_next_ms = 0;
 
 volatile uint8_t cliff_isr_latch = 0;
 
 VL53L0X tof_sensor;
 bool tof_ready = false;
 bool imu_ready = false;
+float last_tilt_deg = 0.0f;
 
 uint32_t touch_baseline = 0;
 bool touch_active = false;
@@ -43,13 +56,15 @@ uint32_t touch_start_ms = 0;
 
 void IRAM_ATTR on_cliff_isr() {
 #if CLIFF_SENSORS_ENABLED && (CLIFF_SENSOR_MODE == CLIFF_MODE_DIGITAL)
-    const int trig = CLIFF_DIGITAL_ACTIVE_HIGH ? HIGH : LOW;
+    const int trig = CLIFF_DIGITAL_ACTIVE_HIGH ? 1 : 0;
     uint8_t m = 0;
-    if (digitalRead(PIN_CLIFF_FL) == trig) m |= 0x01;
-    if (digitalRead(PIN_CLIFF_FR) == trig) m |= 0x02;
-    if (digitalRead(PIN_CLIFF_RL) == trig) m |= 0x04;
-    if (digitalRead(PIN_CLIFF_RR) == trig) m |= 0x08;
+    if (gpio_ll_get_level(&GPIO, static_cast<gpio_num_t>(PIN_CLIFF_FL)) == trig) m |= 0x01;
+    if (gpio_ll_get_level(&GPIO, static_cast<gpio_num_t>(PIN_CLIFF_FR)) == trig) m |= 0x02;
+    if (gpio_ll_get_level(&GPIO, static_cast<gpio_num_t>(PIN_CLIFF_RL)) == trig) m |= 0x04;
+    if (gpio_ll_get_level(&GPIO, static_cast<gpio_num_t>(PIN_CLIFF_RR)) == trig) m |= 0x08;
+    portENTER_CRITICAL_ISR(&cliff_isr_mux);
     cliff_isr_latch |= m;
+    portEXIT_CRITICAL_ISR(&cliff_isr_mux);
 #endif
 }
 
@@ -136,22 +151,30 @@ float read_mpu6050_tilt_deg() {
     if (!imu_ready) return 0.0f;
     Wire.beginTransmission(MPU6050_ADDR);
     Wire.write(0x3B); // ACCEL_XOUT_H
-    if (Wire.endTransmission(false) != 0) return 0.0f;
-    if (Wire.requestFrom(MPU6050_ADDR, static_cast<uint8_t>(6)) != 6) return 0.0f;
+    if (Wire.endTransmission(false) != 0) return last_tilt_deg;
+    if (Wire.requestFrom(MPU6050_ADDR, static_cast<uint8_t>(6)) != 6) return last_tilt_deg;
 
-    int16_t ax = (Wire.read() << 8) | Wire.read();
-    int16_t ay = (Wire.read() << 8) | Wire.read();
-    int16_t az = (Wire.read() << 8) | Wire.read();
+    uint8_t ax_h = Wire.read(), ax_l = Wire.read();
+    uint8_t ay_h = Wire.read(), ay_l = Wire.read();
+    uint8_t az_h = Wire.read(), az_l = Wire.read();
+    int16_t ax = static_cast<int16_t>((static_cast<uint16_t>(ax_h) << 8) | ax_l);
+    int16_t ay = static_cast<int16_t>((static_cast<uint16_t>(ay_h) << 8) | ay_l);
+    int16_t az = static_cast<int16_t>((static_cast<uint16_t>(az_h) << 8) | az_l);
 
     float fx = static_cast<float>(ax);
     float fy = static_cast<float>(ay);
     float fz = static_cast<float>(az);
     float norm = sqrtf(fx * fx + fy * fy + fz * fz);
-    if (norm < 1000.0f) return 0.0f;
+    if (norm < 4000.0f) {
+        // Free-fall / zero-G spike: treat as unsafe pickup hazard
+        last_tilt_deg = 90.0f;
+        return last_tilt_deg;
+    }
 
     float cos_tilt = fabsf(fz) / norm;
     if (cos_tilt > 1.0f) cos_tilt = 1.0f;
-    return acosf(cos_tilt) * (180.0f / static_cast<float>(M_PI));
+    last_tilt_deg = acosf(cos_tilt) * (180.0f / static_cast<float>(M_PI));
+    return last_tilt_deg;
 }
 
 bool read_pet_touched() {
@@ -228,6 +251,7 @@ void motion_safety_init() {
 #endif
 
     Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL, 400000);
+    Wire.setTimeOut(10);
     imu_ready = init_mpu6050();
     tof_sensor.setTimeout(50);
     tof_ready = tof_sensor.init();
@@ -251,7 +275,7 @@ bool motion_drive(int left, int right, uint32_t ms) {
     if (uart_ota_is_active()) {
         return false;
     }
-    bool safety_active = false;
+    bool safety_active = true; // Fail-closed on mutex timeout
     if (xSemaphoreTake(g_state.mutex, pdMS_TO_TICKS(5)) == pdTRUE) {
         safety_active = g_state.safety_override;
         xSemaphoreGive(g_state.mutex);
@@ -269,13 +293,17 @@ bool motion_drive(int left, int right, uint32_t ms) {
 
 #if MOBILITY_ENABLED
     portENTER_CRITICAL(&drive_mux);
+    if (g_safety_override_fast || uart_ota_is_active()) {
+        portEXIT_CRITICAL(&drive_mux);
+        return false;
+    }
     cur_left_cmd = left;
     cur_right_cmd = right;
     drive_stop_at_ms = millis() + ms;
-    portEXIT_CRITICAL(&drive_mux);
-
+    if (drive_stop_at_ms == 0) drive_stop_at_ms = 1;
     apply_motor_channel(PIN_MOTOR_AIN1, PIN_MOTOR_AIN2, CH_PWMA, left);
     apply_motor_channel(PIN_MOTOR_BIN1, PIN_MOTOR_BIN2, CH_PWMB, right);
+    portEXIT_CRITICAL(&drive_mux);
 #else
     (void)left;
     (void)right;
@@ -289,13 +317,13 @@ void motion_stop() {
     cur_left_cmd = 0;
     cur_right_cmd = 0;
     drive_stop_at_ms = 0;
-    portEXIT_CRITICAL(&drive_mux);
-
     apply_motor_channel(PIN_MOTOR_AIN1, PIN_MOTOR_AIN2, CH_PWMA, 0);
     apply_motor_channel(PIN_MOTOR_BIN1, PIN_MOTOR_BIN2, CH_PWMB, 0);
+    portEXIT_CRITICAL(&drive_mux);
 }
 
 void motion_set_head(int deg) {
+    if (uart_ota_is_active()) return;
     if (deg < HEAD_MIN_DEG) deg = HEAD_MIN_DEG;
     if (deg > HEAD_MAX_DEG) deg = HEAD_MAX_DEG;
     write_servo_deg(CH_SERVO_HEAD, deg, HEAD_MIN_DEG, HEAD_MAX_DEG);
@@ -306,6 +334,7 @@ void motion_set_head(int deg) {
 }
 
 void motion_set_lift(int deg) {
+    if (uart_ota_is_active()) return;
     if (deg < LIFT_MIN_DEG) deg = LIFT_MIN_DEG;
     if (deg > LIFT_MAX_DEG) deg = LIFT_MAX_DEG;
     write_servo_deg(CH_SERVO_LIFT, deg, LIFT_MIN_DEG, LIFT_MAX_DEG);
@@ -327,11 +356,12 @@ void feedback_chirp(EyeMood mood) {
         case EyeMood::SLEEPY:    f1 = 680;  f2 = 460;  break;
         default:                 f1 = 1000; f2 = 1350; break;
     }
+    portENTER_CRITICAL(&drive_mux);
+    chirp_step = 1;
+    chirp_f2 = f2;
+    chirp_next_ms = millis() + 45U;
     ledcWriteTone(CH_BUZZER, f1);
-    delay(45);
-    ledcWriteTone(CH_BUZZER, f2);
-    delay(55);
-    ledcWriteTone(CH_BUZZER, 0);
+    portEXIT_CRITICAL(&drive_mux);
 #else
     (void)mood;
 #endif
@@ -342,8 +372,9 @@ void feedback_purr(uint32_t ms) {
     if (ms > 2000) ms = 2000;
     portENTER_CRITICAL(&drive_mux);
     purr_stop_at_ms = millis() + ms;
-    portEXIT_CRITICAL(&drive_mux);
+    if (purr_stop_at_ms == 0) purr_stop_at_ms = 1;
     ledcWrite(CH_VIBE, 145);
+    portEXIT_CRITICAL(&drive_mux);
 #else
     (void)ms;
 #endif
@@ -365,29 +396,43 @@ void task_safety(void* param) {
     for (;;) {
         uint32_t now = millis();
 
-        // Enforce drive & purr duration timeouts
+        // Enforce drive & purr duration timeouts atomically inside drive_mux
         portENTER_CRITICAL(&drive_mux);
-        uint32_t stop_at = drive_stop_at_ms;
-        uint32_t purr_at = purr_stop_at_ms;
         int driving_l = cur_left_cmd;
         int driving_r = cur_right_cmd;
-        portEXIT_CRITICAL(&drive_mux);
-
-        if (stop_at > 0 && static_cast<int32_t>(now - stop_at) >= 0) {
-            motion_stop();
+        if (drive_stop_at_ms > 0 && static_cast<int32_t>(now - drive_stop_at_ms) >= 0) {
+            cur_left_cmd = 0;
+            cur_right_cmd = 0;
+            drive_stop_at_ms = 0;
+            apply_motor_channel(PIN_MOTOR_AIN1, PIN_MOTOR_AIN2, CH_PWMA, 0);
+            apply_motor_channel(PIN_MOTOR_BIN1, PIN_MOTOR_BIN2, CH_PWMB, 0);
         }
 #if !MOBILITY_ENABLED && TINKERBLOCK_PURR_ENABLED
-        if (purr_at > 0 && static_cast<int32_t>(now - purr_at) >= 0) {
-            portENTER_CRITICAL(&drive_mux);
+        if (purr_stop_at_ms > 0 && static_cast<int32_t>(now - purr_stop_at_ms) >= 0) {
             purr_stop_at_ms = 0;
-            portEXIT_CRITICAL(&drive_mux);
             ledcWrite(CH_VIBE, 0);
         }
 #endif
+        portEXIT_CRITICAL(&drive_mux);
+#if !MOBILITY_ENABLED && TINKERBLOCK_BUZZER_ENABLED
+        portENTER_CRITICAL(&drive_mux);
+        if (chirp_step == 1 && static_cast<int32_t>(now - chirp_next_ms) >= 0) {
+            chirp_step = 2;
+            chirp_next_ms = now + 55U;
+            ledcWriteTone(CH_BUZZER, chirp_f2);
+        } else if (chirp_step == 2 && static_cast<int32_t>(now - chirp_next_ms) >= 0) {
+            chirp_step = 0;
+            ledcWriteTone(CH_BUZZER, 0);
+        }
+        portEXIT_CRITICAL(&drive_mux);
+#endif
 
-        // Read cliff sensors + ISR latch
-        uint8_t cliff_mask = read_cliff_mask_now() | cliff_isr_latch;
+        // Read cliff sensors + atomic ISR latch
+        portENTER_CRITICAL(&cliff_isr_mux);
+        uint8_t latched = cliff_isr_latch;
         cliff_isr_latch = 0;
+        portEXIT_CRITICAL(&cliff_isr_mux);
+        uint8_t cliff_mask = read_cliff_mask_now() | latched;
 
         float tilt_deg = read_mpu6050_tilt_deg();
         bool picked_up = (tilt_deg > TILT_PICKUP_DEG);
@@ -396,18 +441,16 @@ void task_safety(void* param) {
         if (hazard) {
             clear_since_ms = 0;
             bool was_forward = (driving_l > 0 || driving_r > 0);
-            motion_stop();
+            bool entering_safety = !prev_safety;
 
-#if MOBILITY_ENABLED
-            if ((cliff_mask & 0x03) != 0 && was_forward && !prev_safety) {
-                apply_motor_channel(PIN_MOTOR_AIN1, PIN_MOTOR_AIN2, CH_PWMA, -140);
-                apply_motor_channel(PIN_MOTOR_BIN1, PIN_MOTOR_BIN2, CH_PWMB, -140);
-                vTaskDelay(pdMS_TO_TICKS(180));
-                motion_stop();
-            }
-#else
-            (void)was_forward;
-#endif
+            portENTER_CRITICAL(&drive_mux);
+            g_safety_override_fast = true;
+            cur_left_cmd = 0;
+            cur_right_cmd = 0;
+            drive_stop_at_ms = 0;
+            apply_motor_channel(PIN_MOTOR_AIN1, PIN_MOTOR_AIN2, CH_PWMA, 0);
+            apply_motor_channel(PIN_MOTOR_BIN1, PIN_MOTOR_BIN2, CH_PWMB, 0);
+            portEXIT_CRITICAL(&drive_mux);
 
             if (xSemaphoreTake(g_state.mutex, pdMS_TO_TICKS(5)) == pdTRUE) {
                 g_state.safety_override = true;
@@ -416,19 +459,37 @@ void task_safety(void* param) {
                 g_state.picked_up = picked_up;
                 g_state.last_interaction_ms = now;
                 xSemaphoreGive(g_state.mutex);
+                if (entering_safety) {
+                    eyes_set_mood(EyeMood::STARTLED, 1500);
+                    feedback_chirp(EyeMood::STARTLED);
+                }
+                prev_safety = true;
             }
 
-            if (!prev_safety) {
-                eyes_set_mood(EyeMood::STARTLED, 1500);
-                feedback_chirp(EyeMood::STARTLED);
+#if MOBILITY_ENABLED
+            if ((cliff_mask & 0x03) != 0 && was_forward && entering_safety && !picked_up && !uart_ota_is_active()) {
+                for (int step = 0; step < 18; ++step) {
+                    if ((read_cliff_mask_now() & 0x0C) != 0 || read_mpu6050_tilt_deg() > TILT_PICKUP_DEG || uart_ota_is_active()) {
+                        break;
+                    }
+                    portENTER_CRITICAL(&drive_mux);
+                    apply_motor_channel(PIN_MOTOR_AIN1, PIN_MOTOR_AIN2, CH_PWMA, -140);
+                    apply_motor_channel(PIN_MOTOR_BIN1, PIN_MOTOR_BIN2, CH_PWMB, -140);
+                    portEXIT_CRITICAL(&drive_mux);
+                    vTaskDelay(pdMS_TO_TICKS(10));
+                }
+                motion_stop();
             }
+#else
+            (void)was_forward;
+#endif
+
             if (cliff_mask != 0 && cliff_mask != prev_cliff_mask) {
                 robot_enqueue_event({EventType::CLIFF, cliff_mask, false, 0, 0});
             }
             if (picked_up && !prev_picked_up) {
                 robot_enqueue_event({EventType::PICKED_UP, 0, true, 0, 0});
             }
-            prev_safety = true;
             prev_picked_up = picked_up;
             prev_cliff_mask = cliff_mask;
         } else {
@@ -438,19 +499,23 @@ void task_safety(void* param) {
             }
             prev_cliff_mask = 0;
 
-            if (prev_safety && tilt_deg < TILT_RECOVER_DEG) {
+            if ((prev_safety || g_safety_override_fast) && tilt_deg < TILT_RECOVER_DEG) {
                 if (clear_since_ms == 0) {
                     clear_since_ms = now;
                 } else if (now - clear_since_ms >= SAFETY_RECOVER_MS) {
-                    prev_safety = false;
                     if (xSemaphoreTake(g_state.mutex, pdMS_TO_TICKS(5)) == pdTRUE) {
+                        uint32_t hb_now = millis();
                         g_state.safety_override = false;
                         g_state.cliff_mask = 0;
                         g_state.picked_up = false;
-                        bool online = g_state.net_online &&
-                                      (now - g_state.last_net_hb_ms < HEARTBEAT_TIMEOUT_MS);
+                        uint32_t hb_elapsed = (hb_now >= g_state.last_net_hb_ms) ? (hb_now - g_state.last_net_hb_ms) : 0U;
+                        bool online = g_state.net_online && (hb_elapsed < HEARTBEAT_TIMEOUT_MS);
                         g_state.mode = online ? RobotMode::ONLINE_AGENT : RobotMode::OFFLINE_PET;
                         xSemaphoreGive(g_state.mutex);
+                        portENTER_CRITICAL(&drive_mux);
+                        g_safety_override_fast = false;
+                        portEXIT_CRITICAL(&drive_mux);
+                        prev_safety = false;
                     }
                 }
             }

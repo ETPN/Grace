@@ -32,22 +32,29 @@ def parse_realtime_message(raw_msg: dict[str, Any]) -> ProviderEvent | None:
     if msg_type in ("response.audio.delta", "response.output_audio.delta"):
         delta = raw_msg.get("delta", "")
         if delta:
-            return AudioChunkEvent(data=base64.b64decode(delta))
+            try:
+                return AudioChunkEvent(data=base64.b64decode(delta))
+            except Exception:
+                return None
         return None
 
     if msg_type == "response.function_call_arguments.done":
         raw_args = raw_msg.get("arguments", "{}")
-        args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+        try:
+            parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+            args = dict(parsed_args) if isinstance(parsed_args, dict) else {}
+        except (json.JSONDecodeError, TypeError, ValueError):
+            args = {}
         return ToolCallEvent(
             call_id=str(raw_msg.get("call_id", "")),
             name=str(raw_msg.get("name", "")),
             args=args,
         )
 
-    if msg_type in ("response.text.delta", "response.output_text.delta"):
-        delta = raw_msg.get("delta", "")
-        if delta:
-            return TextReplyEvent(text=delta)
+    if msg_type in ("response.text.done", "response.output_text.done"):
+        text = raw_msg.get("text", "")
+        if text:
+            return TextReplyEvent(text=str(text))
         return None
 
     return None

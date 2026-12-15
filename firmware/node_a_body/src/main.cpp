@@ -5,6 +5,7 @@
 #include "mood_leds.h"
 #include "motion_safety.h"
 #include "uart_link.h"
+#include "uart_ota.h"
 
 RobotSharedState g_state;
 
@@ -35,20 +36,22 @@ void task_pet_bt(void* param) {
             vbat = g_state.vbat;
             tof_mm = g_state.tof_mm;
             last_interact = g_state.last_interaction_ms;
+            now = millis();
             xSemaphoreGive(g_state.mutex);
         }
 
-        if (mode == RobotMode::OFFLINE_PET) {
-            // Hungry (<20% LiPo) or sleepy (idle > 2 min)
+        if (mode == RobotMode::OFFLINE_PET && !uart_ota_is_active()) {
+            // Sleepy (critical low battery or idle > 2 min) or Hungry (<20% LiPo)
             float cell_v = (vbat > 5.0f) ? (vbat * 0.5f) : vbat;
-            if (vbat > 1.0f && cell_v < 3.55f) {
-                eyes_set_mood(EyeMood::HUNGRY, 2500);
+            uint32_t idle_elapsed = (now >= last_interact) ? (now - last_interact) : 0U;
+            if ((vbat > 1.0f && vbat < LOW_BATTERY_V) ||
+                (idle_elapsed > IDLE_SLEEPY_MS)) {
+                eyes_set_mood(EyeMood::SLEEPY, 2000);
                 vTaskDelay(pdMS_TO_TICKS(500));
                 continue;
             }
-            if ((vbat > 1.0f && vbat < LOW_BATTERY_V) ||
-                (now - last_interact > IDLE_SLEEPY_MS)) {
-                eyes_set_mood(EyeMood::SLEEPY, 2000);
+            if (vbat > 1.0f && cell_v < 3.55f) {
+                eyes_set_mood(EyeMood::HUNGRY, 2500);
                 vTaskDelay(pdMS_TO_TICKS(500));
                 continue;
             }
@@ -59,7 +62,7 @@ void task_pet_bt(void* param) {
                 motion_drive(-90, 90, 350);
 #endif
                 next_wander_ms = now + 3500;
-            } else if (now >= next_wander_ms) {
+            } else if (static_cast<int32_t>(now - next_wander_ms) >= 0) {
                 next_wander_ms = now + 5000 + (esp_random() % 5000);
                 uint32_t roll = esp_random() % 4;
                 if (roll == 0) {
@@ -102,7 +105,7 @@ void setup() {
 
     // Priority order: Safety (5) > UART (3) > Offline Pet BT (2) > LVGL Eyes (1)
     xTaskCreatePinnedToCore(task_safety, "task_safety", 4096, nullptr, 5, nullptr, 1);
-    xTaskCreatePinnedToCore(task_uart,   "task_uart",   4096, nullptr, 3, nullptr, 0);
+    xTaskCreatePinnedToCore(task_uart,   "task_uart",   8192, nullptr, 3, nullptr, 0);
     xTaskCreatePinnedToCore(task_pet_bt, "task_pet_bt", 3072, nullptr, 2, nullptr, 0);
     xTaskCreatePinnedToCore(task_eyes,   "task_eyes",   8192, nullptr, 1, nullptr, 1);
 }

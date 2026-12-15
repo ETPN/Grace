@@ -1,4 +1,5 @@
 #include "grace_voice.h"
+#include "grace_tls.h"
 #include "audio_i2s.h"
 #include "config.h"
 #include "direct_ai.h"
@@ -89,6 +90,40 @@ uint32_t chunk_rms(const int16_t* samples, size_t count) {
     return static_cast<uint32_t>(sqrtf(static_cast<float>(sum_sq) / static_cast<float>(count)));
 }
 
+class PcmStreamSink : public Stream {
+public:
+    int available() override { return 0; }
+    int read() override { return -1; }
+    int peek() override { return -1; }
+    void flush() override {}
+    size_t write(uint8_t b) override {
+        return write(&b, 1);
+    }
+    size_t write(const uint8_t* data, size_t len) override {
+        if (!data || len == 0) return 0;
+        size_t i = 0;
+        if (has_carry_) {
+            uint8_t pair[2] = {carry_, data[0]};
+            audio_write_speaker_all(pair, 2);
+            has_carry_ = false;
+            i = 1;
+        }
+        size_t rem = len - i;
+        size_t even = rem & ~static_cast<size_t>(1);
+        if (even > 0) {
+            audio_write_speaker_all(data + i, even);
+        }
+        if (rem & 1U) {
+            carry_ = data[len - 1];
+            has_carry_ = true;
+        }
+        return len;
+    }
+private:
+    uint8_t carry_ = 0;
+    bool has_carry_ = false;
+};
+
 bool speak_openai_tts(const DeviceConfig& cfg, const String& text) {
     String base = cfg.ai_base_url;
     while (base.endsWith("/")) base.remove(base.length() - 1);
@@ -103,7 +138,7 @@ bool speak_openai_tts(const DeviceConfig& cfg, const String& text) {
     serializeJson(req, body);
 
     WiFiClientSecure client;
-    client.setInsecure();
+    client.setCACert(kGraceRootCAs);
     HTTPClient http;
     http.setTimeout(20000);
     if (!http.begin(client, url)) return false;
@@ -115,24 +150,10 @@ bool speak_openai_tts(const DeviceConfig& cfg, const String& text) {
         return false;
     }
 
-    WiFiClient* stream = http.getStreamPtr();
-    uint8_t buf[1024];
-    uint32_t last_data_ms = millis();
-    while (http.connected() || (stream && stream->available() > 0)) {
-        int avail = stream ? stream->available() : 0;
-        if (avail > 0) {
-            int n = stream->readBytes(buf, min(avail, static_cast<int>(sizeof(buf))));
-            if (n > 0) {
-                audio_write_speaker(buf, static_cast<size_t>(n & ~1));
-                last_data_ms = millis();
-            }
-        } else {
-            if (millis() - last_data_ms > 2000U) break;
-            vTaskDelay(pdMS_TO_TICKS(5));
-        }
-    }
+    PcmStreamSink sink;
+    int written = http.writeToStream(&sink);
     http.end();
-    return true;
+    return written >= 0;
 }
 
 bool speak_gemini_tts(const DeviceConfig& cfg, const String& text) {
@@ -155,7 +176,7 @@ bool speak_gemini_tts(const DeviceConfig& cfg, const String& text) {
     serializeJson(req, body);
 
     WiFiClientSecure client;
-    client.setInsecure();
+    client.setCACert(kGraceRootCAs);
     HTTPClient http;
     http.setTimeout(25000);
     if (!http.begin(client, url)) return false;
@@ -183,13 +204,7 @@ bool speak_gemini_tts(const DeviceConfig& cfg, const String& text) {
     size_t out_len = 0;
     int rc = mbedtls_base64_decode(pcm_buf, max_pcm, &out_len, reinterpret_cast<const unsigned char*>(b64), b64_len);
     if (rc == 0 && out_len > 0) {
-        size_t off = 0;
-        while (off < out_len) {
-            size_t chunk = out_len - off;
-            if (chunk > 4096U) chunk = 4096U;
-            audio_write_speaker(pcm_buf + off, chunk & ~1U);
-            off += chunk;
-        }
+        audio_write_speaker_all(pcm_buf, out_len & ~static_cast<size_t>(1));
     }
     free(pcm_buf);
     return rc == 0 && out_len > 0;
@@ -252,7 +267,7 @@ bool grace_voice_trigger_listen() {
     portEXIT_CRITICAL(&vox_mux);
 
     if (started) {
-        uart_send_emote("listening", 8000);
+        uart_send_emote("listening", 5000);
         uart_send_say("Listening...", 0);
     }
     return started;
@@ -264,11 +279,13 @@ void grace_voice_feed_pcm(const int16_t* samples, size_t count) {
 
     uint32_t rms = chunk_rms(samples, count);
     bool just_triggered_vad = false;
+    const DeviceConfig& vcfg = setup_portal_config();
+    const bool net_and_key_ready = (WiFi.status() == WL_CONNECTED) &&
+                                   !vcfg.ai_api_key.isEmpty();
 
     portENTER_CRITICAL(&vox_mux);
     if (voice_state == VoiceState::IDLE) {
-        if (vad_enabled && hybrid_enabled && WiFi.status() == WL_CONNECTED &&
-            !setup_portal_config().ai_api_key.isEmpty()) {
+        if (vad_enabled && (hybrid_enabled || vcfg.conn_mode == "direct") && net_and_key_ready) {
             if (rms > 1400U) {
                 vad_hits++;
                 if (vad_hits >= 3) {
@@ -316,7 +333,7 @@ void grace_voice_feed_pcm(const int16_t* samples, size_t count) {
     portEXIT_CRITICAL(&vox_mux);
 
     if (just_triggered_vad) {
-        uart_send_emote("listening", 8000);
+        uart_send_emote("listening", 5000);
         uart_send_say("Listening...", 0);
     }
 }

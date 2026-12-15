@@ -66,7 +66,19 @@ class AnthropicProvider:
         content_blocks.append({"type": "text", "text": prompt})
 
         self._history.append({"role": "user", "content": content_blocks})
-        self._history = self._history[-20:]
+        if len(self._history) > 20:
+            idx = len(self._history) - 20
+            while idx < len(self._history):
+                msg = self._history[idx]
+                c = msg.get("content")
+                is_tool_res = isinstance(c, list) and any(
+                    isinstance(b, dict) and b.get("type") == "tool_result" for b in c
+                )
+                if msg.get("role") == "user" and not is_tool_res:
+                    break
+                idx += 1
+            if idx < len(self._history):
+                self._history = self._history[idx:]
 
         headers = {
             "Content-Type": "application/json",
@@ -84,7 +96,6 @@ class AnthropicProvider:
         data = await self._http_post(f"{self._base_url}/v1/messages", headers, payload)
         blocks = data.get("content") or []
         self._history.append({"role": "assistant", "content": blocks})
-        self._history = self._history[-20:]
 
         for block in blocks:
             btype = block.get("type")
@@ -113,7 +124,6 @@ class AnthropicProvider:
                 ],
             }
         )
-        self._history = self._history[-20:]
 
     async def receive_events(self) -> AsyncIterator[ProviderEvent]:
         while True:
@@ -132,8 +142,8 @@ async def anthropic_factory() -> AsyncIterator[AIProvider]:
     if not api_key:
         raise RuntimeError("ANTHROPIC_API_KEY (or AI_API_KEY) is not configured")
 
-    model = os.getenv("ANTHROPIC_MODEL") or os.getenv("AI_MODEL") or DEFAULT_ANTHROPIC_MODEL
-    base_url = os.getenv("ANTHROPIC_BASE_URL", "https://api.anthropic.com").strip()
+    model = (os.getenv("ANTHROPIC_MODEL") or os.getenv("AI_MODEL") or DEFAULT_ANTHROPIC_MODEL).strip()
+    base_url = (os.getenv("ANTHROPIC_BASE_URL") or "https://api.anthropic.com").strip()
     provider = AnthropicProvider(api_key=api_key, model=model, base_url=base_url)
     try:
         yield provider

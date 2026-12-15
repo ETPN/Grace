@@ -599,11 +599,13 @@ async function face(mood,color){
 async function scanWifi(){
   document.getElementById("scmsg").textContent="Scanning...";
   const r=await fetch("/api/scan");const list=await r.json();
-  const box=document.getElementById("nets");box.innerHTML="";
+  const box=document.getElementById("nets");box.textContent="";
   document.getElementById("scmsg").textContent=list.length+" networks found";
   list.forEach(n=>{
     const d=document.createElement("div");d.className="net";
-    d.innerHTML=`<span>${n.ssid}</span><span>${n.rssi} dBm ${n.secure?"🔒":"🔓"}</span>`;
+    const s1=document.createElement("span");s1.textContent=String(n.ssid||"");
+    const s2=document.createElement("span");s2.textContent=`${n.rssi} dBm ${n.secure?"🔒":"🔓"}`;
+    d.appendChild(s1);d.appendChild(s2);
     d.onclick=()=>{document.getElementById("ssid").value=n.ssid;showPw();};
     box.appendChild(d);
   });
@@ -616,11 +618,11 @@ async function loadCfg(){
   document.getElementById("hub-ip").value=c.relay_host||"";
   document.getElementById("rport").value=c.relay_port||8765;
   document.getElementById("aprov").value=c.ai_provider||"gemini";
+  if(c.eye_color)syncCol(c.eye_color);
+  pickBrain(c.conn_mode||"relay",c.ai_provider||"gemini");
   document.getElementById("aurl").value=c.ai_base_url||"https://generativelanguage.googleapis.com/v1beta/openai";
   document.getElementById("amod").value=c.ai_model||"gemini-3.5-flash-lite";
   document.getElementById("aktag").textContent=c.api_key_set?"(saved)":"";
-  if(c.eye_color)syncCol(c.eye_color);
-  pickBrain(c.conn_mode||"relay",c.ai_provider||"gemini");
   const rs=c.radio_station||"lofi";
   if(rs.startsWith("http")){document.getElementById("rurl").value=rs;pickRadio("custom");}
   else{pickRadio(rs);}
@@ -694,10 +696,12 @@ async function loadPerf(){
     const hp=p.heap_total?Math.round(p.heap_used*100/p.heap_total):0;
     const pp=p.psram_total?Math.round(p.psram_used*100/p.psram_total):0;
     const tf=(p.temp_c*9/5+32).toFixed(1);
-    grid.innerHTML=`<div><strong>${p.chip}</strong> &middot; ${p.cpu_mhz} MHz &middot; Tasks: ${p.tasks} &middot; FPS: ${p.fps} (SPI: ${p.spi_mhz} MHz)</div>`+
-      `<div>CPU: <strong>${p.cpu_pct}%</strong> (C0 ${p.core0_pct}% / C1 ${p.core1_pct}%) &middot; Temp: <strong>${p.temp_c}&deg;C</strong> (${tf}&deg;F)</div>`+
-      `<div>RAM: <strong>${Math.round(p.heap_used/1024)}/${Math.round(p.heap_total/1024)} KB</strong> (${hp}%) &middot; PSRAM: <strong>${(p.psram_used/1048576).toFixed(1)}/${(p.psram_total/1048576).toFixed(1)} MB</strong> (${pp}%)</div>`+
-      `<div>Power: <strong>${p.effective_profile||"balanced"}</strong>${p.auto_saver_active?" (Auto <=20%)":""} &middot; Backlight: ${p.backlight_pct}% &middot; Wi-Fi: ${p.wifi_rssi} dBm (${p.wifi_tx_dbm} dBm${p.wifi_sleep?", sleep":""}) &middot; Up: ${p.uptime_s}s</div>`;
+    grid.textContent="";
+    const addLine=(parts)=>{const d=document.createElement("div");parts.forEach(x=>{if(typeof x==="string")d.appendChild(document.createTextNode(x));else{const s=document.createElement("strong");s.textContent=String(x.b);d.appendChild(s);}});grid.appendChild(d);};
+    addLine([{b:p.chip},` · ${p.cpu_mhz} MHz · Tasks: ${p.tasks} · FPS: ${p.fps} (SPI: ${p.spi_mhz} MHz)`]);
+    addLine(["CPU: ",{b:`${p.cpu_pct}%`},` (C0 ${p.core0_pct}% / C1 ${p.core1_pct}%) · Temp: `,{b:`${p.temp_c}°C`},` (${tf}°F)`]);
+    addLine(["RAM: ",{b:`${Math.round(p.heap_used/1024)}/${Math.round(p.heap_total/1024)} KB`},` (${hp}%) · PSRAM: `,{b:`${(p.psram_used/1048576).toFixed(1)}/${(p.psram_total/1048576).toFixed(1)} MB`},` (${pp}%)`]);
+    addLine(["Power: ",{b:p.effective_profile||"balanced"},p.auto_saver_active?" (Auto <=20%)":"",` · Backlight: ${p.backlight_pct}% · Wi-Fi: ${p.wifi_rssi} dBm (${p.wifi_tx_dbm} dBm${p.wifi_sleep?", sleep":""}) · Up: ${p.uptime_s}s`]);
     ["performance","balanced","battery_saver"].forEach(m=>{
       const b=document.getElementById("pwr-"+m);
       if(b)b.className=(p.power_profile===m)?"p":"";
@@ -727,15 +731,31 @@ async function loadAgent(){
     const mEl=document.getElementById("mem-list");
     if(mEl){
       const items=mj.memories||[];
-      mEl.innerHTML=items.length?items.map(x=>`<div class="row" style="justify-content:space-between;padding:3px 0"><span><b>${x.key}</b>: ${x.value}</span><button class="btn-sec" style="padding:2px 8px" onclick="delMem('${x.key}')">x</button></div>`).join(""):"No memories saved.";
+      mEl.textContent="";
+      if(!items.length){mEl.textContent="No memories saved.";}
+      else{items.forEach(x=>{
+        const row=document.createElement("div");row.className="row";row.style.cssText="justify-content:space-between;padding:3px 0";
+        const sp=document.createElement("span");
+        const b=document.createElement("b");b.textContent=String(x.key||"");
+        sp.appendChild(b);sp.appendChild(document.createTextNode(": "+String(x.value||"")));
+        const btn=document.createElement("button");btn.className="btn-sec";btn.style.cssText="padding:2px 8px";btn.textContent="x";
+        btn.addEventListener("click",()=>delMem(String(x.key||"")));
+        row.appendChild(sp);row.appendChild(btn);mEl.appendChild(row);
+      });}
     }
     const cEl=document.getElementById("cron-list");
     if(cEl){
       const jobs=cj.jobs||[];
-      cEl.innerHTML=jobs.length?jobs.map(j=>{
+      cEl.textContent="";
+      if(!jobs.length){cEl.textContent="No active timers or schedules.";}
+      else{jobs.forEach(j=>{
         const when=j.kind==="daily"?(String(j.hour).padStart(2,"0")+":"+String(j.minute).padStart(2,"0")+" daily"):(j.remaining_s+"s left");
-        return `<div class="row" style="justify-content:space-between;padding:3px 0"><span>#${j.id} [${when}] ${j.message}</span><button class="btn-sec" style="padding:2px 8px" onclick="delCron(${j.id})">x</button></div>`;
-      }).join(""):"No active timers or schedules.";
+        const row=document.createElement("div");row.className="row";row.style.cssText="justify-content:space-between;padding:3px 0";
+        const sp=document.createElement("span");sp.textContent=`#${j.id} [${when}] ${String(j.message||"")}`;
+        const btn=document.createElement("button");btn.className="btn-sec";btn.style.cssText="padding:2px 8px";btn.textContent="x";
+        btn.addEventListener("click",()=>delCron(j.id));
+        row.appendChild(sp);row.appendChild(btn);cEl.appendChild(row);
+      });}
     }
   }catch(e){}
 }
@@ -899,7 +919,8 @@ void load_config_from_nvs() {
     cfg.wifi_ssid   = prefs.getString("ssid", "");
     cfg.wifi_pass   = prefs.getString("pass", "");
     cfg.conn_mode   = prefs.getString("mode", "relay");
-    cfg.relay_host  = prefs.getString("rhost", RELAY_HOST);
+    const char* def_rhost = (strcmp(RELAY_HOST, "192.168.1.100") == 0) ? "" : RELAY_HOST;
+    cfg.relay_host  = prefs.getString("rhost", def_rhost);
     cfg.relay_port  = prefs.getUShort("rport", RELAY_PORT);
     cfg.ai_provider = prefs.getString("aprov", "gemini");
     cfg.ai_api_key  = prefs.getString("akey", "");
@@ -1003,9 +1024,16 @@ void handle_get_config() {
 }
 
 void send_cors() {
-    server.sendHeader("Access-Control-Allow-Origin", "*");
-    server.sendHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
-    server.sendHeader("Access-Control-Allow-Headers", "Content-Type");
+    server.sendHeader("X-Content-Type-Options", "nosniff");
+    server.sendHeader("Cache-Control", "no-store");
+}
+
+bool is_valid_hex_color(const String& c) {
+    if (c.length() != 7 || c[0] != '#') return false;
+    for (int i = 1; i < 7; ++i) {
+        if (!isxdigit(static_cast<unsigned char>(c[i]))) return false;
+    }
+    return true;
 }
 
 void handle_options() {
@@ -1015,10 +1043,12 @@ void handle_options() {
 
 void handle_get_status() {
     send_cors();
+    const bool live_sta = (WiFi.status() == WL_CONNECTED);
+    sta_connected = live_sta;
     JsonDocument doc;
     doc["ap_mode"]      = ap_active;
-    doc["sta_ok"]       = sta_connected;
-    doc["ip"]           = sta_connected ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
+    doc["sta_ok"]       = live_sta;
+    doc["ip"]           = live_sta ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
     doc["ssid"]         = cfg.wifi_ssid;
     doc["conn_mode"]    = cfg.conn_mode;
     doc["ws_connected"] = ws_client_is_connected();
@@ -1226,31 +1256,54 @@ void handle_ota_check() {
     send_cors();
     String err;
     bool ok = grace_ota_check_now(err);
-    String st = grace_ota_status_json();
-    String out = String("{\"ok\":") + (ok ? "true" : "false") +
-                 ",\"error\":\"" + err + "\",\"status\":" + st + "}";
-    server.send(ok ? 200 : 200, "application/json", out);
+    JsonDocument doc;
+    doc["ok"] = ok;
+    doc["error"] = err;
+    JsonDocument st_doc;
+    if (deserializeJson(st_doc, grace_ota_status_json()) == DeserializationError::Ok) {
+        doc["status"] = st_doc.as<JsonVariantConst>();
+    }
+    String out;
+    serializeJson(doc, out);
+    server.send(ok ? 200 : 502, "application/json", out);
 }
 
 void handle_ota_install() {
     send_cors();
     String err;
     bool ok = grace_ota_start_install(err);
-    String st = grace_ota_status_json();
-    String out = String("{\"ok\":") + (ok ? "true" : "false") +
-                 ",\"error\":\"" + err + "\",\"status\":" + st + "}";
-    server.send(ok ? 200 : 400, "application/json", out);
+    JsonDocument doc;
+    doc["ok"] = ok;
+    doc["error"] = err;
+    JsonDocument st_doc;
+    if (deserializeJson(st_doc, grace_ota_status_json()) == DeserializationError::Ok) {
+        doc["status"] = st_doc.as<JsonVariantConst>();
+    }
+    String out;
+    serializeJson(doc, out);
+    server.send(ok ? 200 : 409, "application/json", out);
 }
+
+static bool manual_ota_active = false;
+static bool manual_ota_ok = false;
 
 void handle_ota_done() {
     send_cors();
-    bool ok = !Update.hasError();
+    if (!manual_ota_active) {
+        server.send(409, "application/json", "{\"ok\":false,\"error\":\"OTA busy or invalid upload\"}");
+        return;
+    }
+    bool ok = manual_ota_ok && !Update.hasError();
+    manual_ota_active = false;
+    manual_ota_ok = false;
+    grace_ota_end_manual();
     if (ok) {
         uart_send_emote("happy", 3000);
         uart_send_say("Update complete! Rebooting...", 0);
         server.send(200, "application/json", "{\"ok\":true}");
         reboot_at_ms = millis() + 800;
     } else {
+        Update.abort();
         uart_send_emote("sad", 3000);
         server.send(500, "text/plain", Update.errorString());
     }
@@ -1259,21 +1312,47 @@ void handle_ota_done() {
 void handle_ota_upload() {
     HTTPUpload& upload = server.upload();
     if (upload.status == UPLOAD_FILE_START) {
+        manual_ota_active = grace_ota_try_begin_manual();
+        manual_ota_ok = false;
+        if (!manual_ota_active) {
+            Serial.println("[OTA] Rejected manual upload: OTA busy");
+            return;
+        }
         Serial.printf("[OTA] Start: %s\n", upload.filename.c_str());
-        uart_send_emote("curious", 30000);
+        uart_send_emote("curious", 5000);
         uart_send_say("Updating firmware...", 0);
         if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
             Update.printError(Serial);
+        } else {
+            manual_ota_ok = true;
         }
     } else if (upload.status == UPLOAD_FILE_WRITE) {
+        if (!manual_ota_active || !manual_ota_ok) return;
+        if (upload.totalSize == 0 && upload.currentSize > 0 && upload.buf[0] != 0xE9) {
+            Serial.println("[OTA] Invalid ESP32 image magic byte");
+            manual_ota_ok = false;
+            Update.abort();
+            return;
+        }
         if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
             Update.printError(Serial);
+            manual_ota_ok = false;
         }
     } else if (upload.status == UPLOAD_FILE_END) {
+        if (!manual_ota_active || !manual_ota_ok) return;
         if (Update.end(true)) {
             Serial.printf("[OTA] Success: %u bytes\n", upload.totalSize);
         } else {
             Update.printError(Serial);
+            manual_ota_ok = false;
+        }
+    } else if (upload.status == UPLOAD_FILE_ABORTED) {
+        if (manual_ota_active) {
+            Update.abort();
+            manual_ota_active = false;
+            manual_ota_ok = false;
+            grace_ota_end_manual();
+            uart_send_emote("sad", 3000);
         }
     }
 }
@@ -1314,7 +1393,7 @@ void handle_chat() {
         server.send(400, "application/json", "{\"error\":\"Missing prompt\"}");
         return;
     }
-    if (!sta_connected || cfg.ai_api_key.isEmpty()) {
+    if ((WiFi.status() != WL_CONNECTED) || cfg.ai_api_key.isEmpty()) {
         server.send(400, "application/json", "{\"error\":\"Connect to Wi-Fi and add an AI API key first\"}");
         return;
     }
@@ -1356,7 +1435,7 @@ void handle_pair() {
     cfg.relay_host = host;
     cfg.relay_port = port;
     save_config_to_nvs();
-    if (sta_connected) {
+    if (WiFi.status() == WL_CONNECTED) {
         ws_client_init(cfg.relay_host.c_str(), cfg.relay_port, RELAY_PATH);
     }
     JsonDocument res;
@@ -1433,6 +1512,10 @@ void handle_post_cron() {
 }
 
 void handle_save() {
+    if (grace_ota_is_busy()) {
+        server.send(409, "application/json", "{\"ok\":false,\"error\":\"OTA in progress\"}");
+        return;
+    }
     JsonDocument doc;
     if (deserializeJson(doc, server.arg("plain"))) {
         server.send(400, "application/json", "{\"ok\":false}");
@@ -1442,17 +1525,40 @@ void handle_save() {
     if (!doc["wifi_pass"].isNull() && strlen(doc["wifi_pass"] | "") > 0) cfg.wifi_pass = doc["wifi_pass"].as<String>();
     if (!doc["conn_mode"].isNull())  cfg.conn_mode   = doc["conn_mode"].as<String>();
     if (!doc["relay_host"].isNull()) cfg.relay_host  = doc["relay_host"].as<String>();
-    if (!doc["relay_port"].isNull()) cfg.relay_port  = doc["relay_port"].as<uint16_t>();
+    if (!doc["relay_port"].isNull()) {
+        uint16_t rp = doc["relay_port"].as<uint16_t>();
+        if (rp > 0) cfg.relay_port = rp;
+    }
     if (!doc["ai_provider"].isNull())cfg.ai_provider = doc["ai_provider"].as<String>();
-    if (!doc["ai_base_url"].isNull())cfg.ai_base_url = doc["ai_base_url"].as<String>();
+    String prev_base_url = cfg.ai_base_url;
+    if (!doc["ai_base_url"].isNull()) {
+        String burl = doc["ai_base_url"].as<String>();
+        burl.trim();
+        if (burl.isEmpty() || burl.startsWith("https://") || burl.startsWith("http://")) {
+            cfg.ai_base_url = burl;
+        }
+    }
     if (!doc["ai_model"].isNull())   cfg.ai_model    = doc["ai_model"].as<String>();
-    if (!doc["ai_api_key"].isNull() && strlen(doc["ai_api_key"] | "") > 0) cfg.ai_api_key = doc["ai_api_key"].as<String>();
-    if (!doc["eye_color"].isNull())     cfg.eye_color     = doc["eye_color"].as<String>();
+    const char* new_key = doc["ai_api_key"] | "";
+    if (strlen(new_key) > 0) {
+        cfg.ai_api_key = String(new_key);
+    } else if (cfg.ai_base_url != prev_base_url) {
+        // Clear stored API key if endpoint URL changed without supplying a new key
+        cfg.ai_api_key = "";
+    }
+    if (!doc["eye_color"].isNull()) {
+        String ec = doc["eye_color"].as<String>();
+        if (is_valid_hex_color(ec)) cfg.eye_color = ec;
+    }
     if (!doc["music_service"].isNull()) cfg.music_service = doc["music_service"].as<String>();
     if (!doc["music_browser"].isNull()) cfg.music_browser = doc["music_browser"].as<String>();
     if (!doc["music_output"].isNull())  cfg.music_output  = doc["music_output"].as<String>();
     if (!doc["radio_station"].isNull()) cfg.radio_station = doc["radio_station"].as<String>();
 
+    if (grace_ota_is_busy()) {
+        server.send(409, "application/json", "{\"ok\":false,\"error\":\"OTA in progress\"}");
+        return;
+    }
     save_config_to_nvs();
     server.send(200, "application/json", "{\"ok\":true}");
     reboot_at_ms = millis() + 800;
@@ -1547,7 +1653,7 @@ void setup_portal_loop() {
     }
 }
 
-bool setup_portal_sta_connected() { return sta_connected; }
+bool setup_portal_sta_connected() { return (WiFi.status() == WL_CONNECTED); }
 bool setup_portal_ap_active() { return ap_active; }
 const DeviceConfig& setup_portal_config() { return cfg; }
 

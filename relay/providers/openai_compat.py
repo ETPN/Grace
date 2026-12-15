@@ -81,7 +81,14 @@ class OpenAICompatProvider:
             user_content = prompt
 
         self._history.append({"role": "user", "content": user_content})
-        self._history = self._history[-20:]
+        while len(self._history) > 20 and self._history[0].get("role") != "user":
+            self._history.pop(0)
+        if len(self._history) > 20:
+            idx = len(self._history) - 20
+            while idx < len(self._history) and self._history[idx].get("role") != "user":
+                idx += 1
+            if idx < len(self._history):
+                self._history = self._history[idx:]
 
         headers = {"Content-Type": "application/json", **self._extra_headers}
         if self._api_key:
@@ -99,12 +106,15 @@ class OpenAICompatProvider:
             return
         message = choices[0].get("message") or {}
         self._history.append(message)
-        self._history = self._history[-20:]
 
         for tc in message.get("tool_calls") or []:
             fn = tc.get("function") or {}
             raw_args = fn.get("arguments", "{}")
-            args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+            try:
+                parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+                args = dict(parsed_args) if isinstance(parsed_args, dict) else {}
+            except (json.JSONDecodeError, TypeError, ValueError):
+                args = {}
             await self._queue.put(
                 ToolCallEvent(
                     call_id=str(tc.get("id", "")),
@@ -126,7 +136,6 @@ class OpenAICompatProvider:
                 "content": json.dumps(result),
             }
         )
-        self._history = self._history[-20:]
 
     async def receive_events(self) -> AsyncIterator[ProviderEvent]:
         while True:
@@ -141,9 +150,9 @@ class OpenAICompatProvider:
 
 @asynccontextmanager
 async def openai_compat_factory() -> AsyncIterator[AIProvider]:
-    base_url = os.getenv("AI_BASE_URL", "https://api.openai.com/v1").strip()
+    base_url = (os.getenv("AI_BASE_URL") or "https://api.openai.com/v1").strip()
     api_key = (os.getenv("AI_API_KEY") or os.getenv("OPENAI_API_KEY") or "").strip()
-    model = os.getenv("AI_MODEL", "gpt-4o-mini").strip()
+    model = (os.getenv("AI_MODEL") or "gpt-4o-mini").strip()
     vision_enabled = os.getenv("AI_VISION_ENABLED", "true").strip().lower() not in ("0", "false", "no")
 
     extra_headers: dict[str, str] = {}

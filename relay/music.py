@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import array
 import asyncio
+import contextlib
 import ctypes
+import ipaddress
 import logging
 import os
 import shutil
@@ -54,11 +56,32 @@ def scale_pcm16_le(pcm: bytes, gain: float) -> bytes:
     return samples.tobytes()
 
 
+def _validate_http_url(url: str, *, allow_loopback: bool = False) -> str:
+    u = url.strip()
+    if any(ch.isspace() or ord(ch) < 0x20 for ch in u):
+        raise ValueError("URL contains whitespace or control characters")
+    parsed = urllib.parse.urlparse(u)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc or not parsed.hostname:
+        raise ValueError(f"Invalid HTTP(S) URL: {url!r}")
+    host = parsed.hostname.rstrip(".").lower()
+    if not allow_loopback:
+        if host == "localhost" or host.endswith(".localhost"):
+            raise ValueError("Loopback URLs are not allowed")
+        try:
+            ip = ipaddress.ip_address(host.split("%", 1)[0])
+            if ip.is_loopback or ip.is_unspecified or ip.is_link_local:
+                raise ValueError("Loopback or link-local URLs are not allowed")
+        except ValueError as exc:
+            if "not allowed" in str(exc):
+                raise
+    return u
+
+
 def build_service_url(query: str, source: str = "auto") -> str:
     """Build a direct playback or search URL for popular music services."""
     q = query.strip()
-    if q.startswith("http://") or q.startswith("https://"):
-        return q
+    if q.lower().startswith("http://") or q.lower().startswith("https://"):
+        return _validate_http_url(q, allow_loopback=False)
 
     encoded = urllib.parse.quote_plus(q)
     src = source.lower()
@@ -114,11 +137,18 @@ def build_ytdlp_command(
         cmd.extend(["--cookies", cfile])
 
     q = query.strip()
-    if q.startswith("http://") or q.startswith("https://"):
-        cmd.append(q)
+    if q.lower().startswith("http://") or q.lower().startswith("https://"):
+        target = _validate_http_url(q, allow_loopback=False)
+    elif source == "radio":
+        raise ValueError("Radio source requires a valid http:// or https:// stream URL")
     else:
+        if q.startswith("-"):
+            raise ValueError("Music query cannot start with '-'")
         prefix = "ytsearch1:" if source in ("auto", "youtube", "ytmusic") else ""
-        cmd.append(f"{prefix}{q}")
+        if not prefix:
+            raise ValueError(f"Unsupported yt-dlp source: {source!r}")
+        target = f"{prefix}{q}"
+    cmd.extend(["--", target])
     return cmd
 
 
@@ -137,7 +167,9 @@ async def default_stream_factory(
     cfile = (cookies_file if cookies_file is not None else os.getenv("YTDLP_COOKIES_FILE", "")).strip()
 
     target_url = query.strip()
-    is_http = target_url.startswith("http://") or target_url.startswith("https://")
+    is_http = target_url.lower().startswith("http://") or target_url.lower().startswith("https://")
+    if is_http:
+        target_url = _validate_http_url(target_url, allow_loopback=False)
     if (not is_http) or _is_youtube_url(target_url):
         ytdlp_bin = shutil.which("yt-dlp")
         if not ytdlp_bin:
@@ -148,15 +180,23 @@ async def default_stream_factory(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        stdout, stderr = await proc.communicate()
+        try:
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=15.0)
+        except BaseException:
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+            raise
         if proc.returncode != 0 or not stdout.strip():
             raise RuntimeError(f"yt-dlp failed: {stderr.decode(errors='ignore').strip()}")
-        target_url = stdout.decode().splitlines()[0].strip()
+        target_url = _validate_http_url(stdout.decode().splitlines()[0].strip(), allow_loopback=False)
 
     ff = await asyncio.create_subprocess_exec(
         ffmpeg_bin,
         "-loglevel",
         "error",
+        "-protocol_whitelist",
+        "http,https,tcp,tls,crypto",
         "-i",
         target_url,
         "-f",
@@ -169,15 +209,20 @@ async def default_stream_factory(
         "24000",
         "pipe:1",
         stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
     )
     try:
         assert ff.stdout is not None
+        carry = b""
         while True:
-            chunk = await ff.stdout.read(PCM_CHUNK_BYTES)
-            if not chunk:
+            raw = await ff.stdout.read(PCM_CHUNK_BYTES)
+            if not raw:
                 break
-            yield chunk
+            buf = carry + raw
+            usable = len(buf) - (len(buf) % 2)
+            carry = buf[usable:]
+            if usable > 0:
+                yield buf[:usable]
             await asyncio.sleep(0.02)
     finally:
         if ff.returncode is None:
@@ -246,9 +291,10 @@ class MusicController:
                 if self._stream_factory is default_stream_factory
                 else self._stream_factory(query, source)
             )
-            async for chunk in stream:
-                scaled = scale_pcm16_le(chunk, self.current_gain())
-                await self._on_pcm_chunk(scaled)
+            async with contextlib.aclosing(stream):
+                async for chunk in stream:
+                    scaled = scale_pcm16_le(chunk, self.current_gain())
+                    await self._on_pcm_chunk(scaled)
         except asyncio.CancelledError:
             raise
         except Exception as exc:

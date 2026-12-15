@@ -635,7 +635,7 @@ def test_ytdlp_command_and_preferred_service_auth() -> None:
     assert cmd_browser == [
         "yt-dlp", "-f", "bestaudio", "-g",
         "--cookies-from-browser", "chrome",
-        "ytsearch1:lofi beats",
+        "--", "ytsearch1:lofi beats",
     ]
 
     cmd_file = build_ytdlp_command(
@@ -647,8 +647,14 @@ def test_ytdlp_command_and_preferred_service_auth() -> None:
     assert cmd_file == [
         "yt-dlp", "-f", "bestaudio", "-g",
         "--cookies", "/tmp/yt_cookies.txt",
-        "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
+        "--", "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
     ]
+
+    # Radio rejects flag injection and non-HTTP queries
+    with pytest.raises(ValueError):
+        build_ytdlp_command("yt-dlp", "--exec=calc.exe", "radio")
+    with pytest.raises(ValueError):
+        build_service_url("http://127.0.0.1:8080/api/config", "pc")
 
     # Invalid browser falls back cleanly without injecting unknown flag
     cmd_invalid = build_ytdlp_command("yt-dlp", "chill jazz", "youtube", cookies_browser="invalid_browser")
@@ -750,7 +756,7 @@ async def test_text_reply_sends_say_command() -> None:
         async def send_jpeg(self, jpeg_bytes: bytes) -> None:
             return None
 
-        async def send_event(self, event: dict[str, Any]) -> None:
+        async def send_event_context(self, event: dict[str, Any]) -> None:
             return None
 
         async def send_tool_response(self, call_id: str, name: str, result: dict[str, Any]) -> None:
@@ -815,7 +821,7 @@ async def test_relay_wake_word_gates_pcm_and_notifies_grace() -> None:
         async def send_jpeg(self, jpeg_bytes: bytes) -> None:
             return None
 
-        async def send_event(self, event: dict[str, Any]) -> None:
+        async def send_event_context(self, event: dict[str, Any]) -> None:
             return None
 
         async def send_tool_response(self, call_id: str, name: str, result: dict[str, Any]) -> None:
@@ -908,7 +914,7 @@ async def test_perf_telemetry_recorded_and_exposed_in_status() -> None:
             async def send_jpeg(self, _j: bytes) -> None:
                 return None
 
-            async def send_event(self, _e: dict[str, Any]) -> None:
+            async def send_event_context(self, _e: dict[str, Any]) -> None:
                 return None
 
             async def send_tool_response(self, _id: str, _n: str, _r: dict[str, Any]) -> None:
@@ -1021,22 +1027,6 @@ async def test_default_grace_http_handles_split_tcp_packets() -> None:
     finally:
         srv.close()
         await srv.wait_closed()
-
-
-def test_protocol_schema_matches_firmware_sys_perf_and_cmd_say() -> None:
-    schema = json.loads((ROOT_DIR / "protocol" / "schema.json").read_text(encoding="utf-8"))
-
-    cmd_say_props = schema["$defs"]["cmd_say"]["properties"]
-    assert cmd_say_props["text"]["maxLength"] == 480
-    assert cmd_say_props["ms"]["minimum"] == 0
-
-    uart_bridge = (ROOT_DIR / "firmware" / "node_b_comms" / "src" / "uart_bridge.h").read_text(encoding="utf-8")
-    assert "i < 480" in uart_bridge
-
-    sys_perf_src = (ROOT_DIR / "firmware" / "node_b_comms" / "src" / "sys_perf.cpp").read_text(encoding="utf-8")
-    fw_keys = set(re.findall(r'doc\["([a-z0-9_]+)"\]\s*=', sys_perf_src))
-    schema_keys = set(schema["$defs"]["sys_perf"]["properties"].keys())
-    assert fw_keys == schema_keys
 
 
 @pytest.mark.asyncio

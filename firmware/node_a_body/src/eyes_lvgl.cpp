@@ -237,15 +237,16 @@ void place_bar(lv_obj_t* bar, ObjGeomCache& cache, int bx, int by, int w, int t,
 } // namespace
 
 void eyes_init() {
+    tft.begin();
+    tft.setRotation(DISPLAY_ROTATION);
+    tft.fillScreen(TFT_BLACK);
+
+    // Configure LEDC backlight after tft.begin() so TFT_eSPI doesn't clobber PIN_TFT_BLK
     if (PIN_TFT_BLK >= 0) {
         ledcSetup(BLK_LEDC_CH, BLK_LEDC_HZ, BLK_LEDC_BITS);
         ledcAttachPin(PIN_TFT_BLK, BLK_LEDC_CH);
         eyes_set_brightness(85);
     }
-
-    tft.begin();
-    tft.setRotation(DISPLAY_ROTATION);
-    tft.fillScreen(TFT_BLACK);
 
     lv_init();
     lv_disp_draw_buf_init(&draw_buf, buf1, nullptr, DISPLAY_WIDTH * 20);
@@ -328,6 +329,7 @@ void eyes_set_mood(EyeMood mood, uint32_t duration_ms) {
     portENTER_CRITICAL(&mood_mux);
     target_mood = mood;
     mood_expire_ms = (duration_ms > 0) ? (now + duration_ms) : 0;
+    if (duration_ms > 0 && mood_expire_ms == 0) mood_expire_ms = 1;
     last_interaction_ms = now;
     portEXIT_CRITICAL(&mood_mux);
 }
@@ -356,7 +358,12 @@ void eyes_set_brightness(uint8_t pct) {
 
 void eyes_show_text(const char* text, uint32_t duration_ms) {
     if (!text || text[0] == '\0') return;
-    char clean[484];
+    static SemaphoreHandle_t text_buf_mutex = xSemaphoreCreateMutex();
+    static char clean[484];
+    static char pages[MAX_CAP_PAGES][CAP_PAGE_BUF];
+    static uint32_t durs[MAX_CAP_PAGES];
+    if (!text_buf_mutex || xSemaphoreTake(text_buf_mutex, pdMS_TO_TICKS(50)) != pdTRUE) return;
+
     size_t clen = 0;
     bool prev_space = true;
     for (size_t i = 0; clen < 480 && text[i] != '\0'; ++i) {
@@ -374,11 +381,12 @@ void eyes_show_text(const char* text, uint32_t duration_ms) {
     }
     while (clen > 0 && clean[clen - 1] == ' ') clen--;
     clean[clen] = '\0';
-    if (clen == 0) return;
+    if (clen == 0) {
+        xSemaphoreGive(text_buf_mutex);
+        return;
+    }
 
     const size_t max_chars = 54U;
-    char pages[MAX_CAP_PAGES][CAP_PAGE_BUF];
-    uint32_t durs[MAX_CAP_PAGES];
     uint8_t count = 0;
     size_t pos = 0;
 
@@ -420,7 +428,10 @@ void eyes_show_text(const char* text, uint32_t duration_ms) {
         count++;
         pos += advance;
     }
-    if (count == 0) return;
+    if (count == 0) {
+        xSemaphoreGive(text_buf_mutex);
+        return;
+    }
     durs[count - 1] += 1000U;
 
     uint32_t total_auto_ms = 0;
@@ -448,8 +459,10 @@ void eyes_show_text(const char* text, uint32_t duration_ms) {
     if (target_mood == EyeMood::NEUTRAL) {
         target_mood = EyeMood::SPEAKING;
         mood_expire_ms = now + min(total_dur, static_cast<uint32_t>(5000U));
+        if (mood_expire_ms == 0) mood_expire_ms = 1;
     }
     portEXIT_CRITICAL(&mood_mux);
+    xSemaphoreGive(text_buf_mutex);
 }
 
 void eyes_update() {

@@ -36,7 +36,9 @@ inline void uart_send_emote(const char* mood, uint32_t ms = 3000) {
     doc["seq"] = uart_next_seq();
     doc["op"] = "emote";
     doc["val"] = mood ? mood : "neutral";
-    if (ms >= 500) doc["ms"] = ms;
+    if (ms >= 500) {
+        doc["ms"] = (ms > 5000U) ? 5000U : ms;
+    }
 
     char buf[160];
     size_t n = serializeJson(doc, buf, sizeof(buf));
@@ -61,8 +63,8 @@ inline void uart_send_say(const char* text, uint32_t ms = 0) {
     char clipped[481];
     size_t i = 0;
     for (; i < 480 && text[i] != '\0'; ++i) {
-        char c = text[i];
-        clipped[i] = (c == '\r' || c == '\n') ? ' ' : c;
+        unsigned char uc = static_cast<unsigned char>(text[i]);
+        clipped[i] = (uc < 0x20U) ? ' ' : static_cast<char>(uc);
     }
     clipped[i] = '\0';
 
@@ -71,9 +73,10 @@ inline void uart_send_say(const char* text, uint32_t ms = 0) {
     doc["seq"] = uart_next_seq();
     doc["op"] = "say";
     doc["text"] = clipped;
-    if (ms >= 1000) doc["ms"] = ms;
+    if (ms > 30000U) ms = 30000U;
+    if (ms >= 1000U) doc["ms"] = ms;
 
-    char buf[720];
+    char buf[1088];
     size_t n = serializeJson(doc, buf, sizeof(buf));
     uart_send_json_line(buf, n);
 }

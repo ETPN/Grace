@@ -1,4 +1,5 @@
 #include "grace_ota.h"
+#include "grace_tls.h"
 #include "uart_bridge.h"
 
 #include <ArduinoJson.h>
@@ -27,6 +28,7 @@ constexpr const char* kManifestUrl =
     "https://github.com/ETPN/Grace/releases/latest/download/manifest.json";
 constexpr uint32_t kNodeAStaleMs = 15000U;
 constexpr size_t kUartChunkRawBytes = 384U; // 512 base64 chars -> fits safely in 768B UART RX line
+constexpr uint32_t kMaxOtaBinaryBytes = 4U * 1024U * 1024U;
 
 struct OtaAckMsg {
     bool ok;
@@ -38,7 +40,7 @@ struct TargetRelease {
     String url;
     String sha256;
     uint32_t size = 0;
-    bool valid() const { return !url.isEmpty() && sha256.length() == 64 && size > 0; }
+    bool valid() const { return url.startsWith("https://") && sha256.length() == 64 && size > 0; }
 };
 
 SemaphoreHandle_t g_ota_mutex = nullptr;
@@ -145,6 +147,10 @@ void send_uart_ota_abort() {
 }
 
 bool flash_node_a_over_uart(const TargetRelease& rel, String& err_out) {
+    if (rel.size == 0 || rel.size > kMaxOtaBinaryBytes) {
+        err_out = "Invalid Node A binary size";
+        return false;
+    }
     set_state("updating_a", "Downloading Node A firmware...", 5);
     uart_send_say("Downloading Node A update...", 0);
 
@@ -155,7 +161,7 @@ bool flash_node_a_over_uart(const TargetRelease& rel, String& err_out) {
     }
 
     WiFiClientSecure client;
-    client.setInsecure();
+    client.setCACert(kGraceRootCAs);
     HTTPClient http;
     http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
     http.setTimeout(20000);
@@ -174,6 +180,12 @@ bool flash_node_a_over_uart(const TargetRelease& rel, String& err_out) {
     }
 
     WiFiClient* stream = http.getStreamPtr();
+    if (!stream) {
+        http.end();
+        free(bin_buf);
+        err_out = "Null HTTPS stream (Node A)";
+        return false;
+    }
     size_t got = 0;
     uint32_t last_rx = millis();
     while (got < rel.size && (http.connected() || stream->available())) {
@@ -226,7 +238,8 @@ bool flash_node_a_over_uart(const TargetRelease& rel, String& err_out) {
         uart_send_json_line(line, n);
     }
 
-    if (!wait_for_uart_ack(-1, 5000, err_out)) {
+    if (!wait_for_uart_ack(-1, 10000, err_out)) {
+        send_uart_ota_abort();
         free(bin_buf);
         return false;
     }
@@ -302,11 +315,15 @@ bool flash_node_a_over_uart(const TargetRelease& rel, String& err_out) {
 }
 
 bool flash_node_b_https(const TargetRelease& rel, String& err_out) {
+    if (rel.size == 0 || rel.size > kMaxOtaBinaryBytes) {
+        err_out = "Invalid Node B binary size";
+        return false;
+    }
     set_state("updating_b", "Downloading Node B firmware...", 5);
     uart_send_say("Updating Grace firmware...", 0);
 
     WiFiClientSecure client;
-    client.setInsecure();
+    client.setCACert(kGraceRootCAs);
     HTTPClient http;
     http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
     http.setTimeout(20000);
@@ -333,6 +350,13 @@ bool flash_node_b_https(const TargetRelease& rel, String& err_out) {
     mbedtls_sha256_starts(&sha, 0);
 
     WiFiClient* stream = http.getStreamPtr();
+    if (!stream) {
+        Update.abort();
+        mbedtls_sha256_free(&sha);
+        http.end();
+        err_out = "Null HTTPS stream (Node B)";
+        return false;
+    }
     uint8_t buf[2048];
     size_t got = 0;
     uint32_t last_rx = millis();
@@ -498,6 +522,29 @@ bool grace_ota_is_busy() {
     return b;
 }
 
+bool grace_ota_try_begin_manual() {
+    if (!g_ota_mutex) g_ota_mutex = xSemaphoreCreateMutex();
+    if (!g_ota_mutex || xSemaphoreTake(g_ota_mutex, pdMS_TO_TICKS(100)) != pdTRUE) return false;
+    if (g_busy) {
+        xSemaphoreGive(g_ota_mutex);
+        return false;
+    }
+    g_busy = true;
+    g_state = "updating_b";
+    g_message = "Manual OTA upload in progress...";
+    g_progress = 0;
+    xSemaphoreGive(g_ota_mutex);
+    return true;
+}
+
+void grace_ota_end_manual() {
+    if (g_ota_mutex && xSemaphoreTake(g_ota_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        g_busy = false;
+        g_state = "idle";
+        xSemaphoreGive(g_ota_mutex);
+    }
+}
+
 bool grace_ota_check_now(String& err_out) {
     if (grace_ota_is_busy()) {
         err_out = "OTA update already in progress";
@@ -511,7 +558,7 @@ bool grace_ota_check_now(String& err_out) {
     set_state("checking", "Checking GitHub Releases...", 0);
 
     WiFiClientSecure client;
-    client.setInsecure();
+    client.setCACert(kGraceRootCAs);
     HTTPClient http;
     http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
     http.setTimeout(15000);
@@ -535,8 +582,20 @@ bool grace_ota_check_now(String& err_out) {
         return false;
     }
 
+    int mlen = http.getSize();
+    if (mlen > 65536) {
+        http.end();
+        err_out = "manifest.json too large";
+        set_state("error", err_out, 0);
+        return false;
+    }
     String payload = http.getString();
     http.end();
+    if (payload.length() > 65536) {
+        err_out = "manifest.json too large";
+        set_state("error", err_out, 0);
+        return false;
+    }
 
     JsonDocument doc;
     if (deserializeJson(doc, payload)) {

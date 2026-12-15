@@ -63,12 +63,20 @@ def _is_key_set(env_name: str) -> bool:
     return bool(val) and val != "your_api_key_here"
 
 
+def _sanitize_env_value(val: str) -> str:
+    return val.replace("\r", "").replace("\n", "").replace("\0", "").strip()
+
+
 def _write_env_updates(env_path: Path, updates: dict[str, str]) -> None:
     existing_lines: list[str] = []
     if env_path.exists():
         existing_lines = env_path.read_text(encoding="utf-8").splitlines()
 
-    remaining = dict(updates)
+    remaining = {
+        _sanitize_env_value(str(k)): _sanitize_env_value(str(v))
+        for k, v in updates.items()
+        if _sanitize_env_value(str(k))
+    }
     new_lines: list[str] = []
     for line in existing_lines:
         stripped = line.strip()
@@ -115,11 +123,20 @@ def detect_lan_ip() -> str:
 
 def _normalize_grace_host(raw: str) -> str:
     h = raw.strip()
+    if any(ch.isspace() or ord(ch) < 0x20 for ch in h):
+        return ""
     if "://" in h:
         parsed = urllib.parse.urlparse(h)
-        h = parsed.hostname or ""
+        h = (parsed.hostname or "").strip()
     else:
-        h = h.split("/", 1)[0].split(":", 1)[0].strip()
+        h = h.split("/", 1)[0].strip()
+        if h.startswith("["):
+            end = h.find("]")
+            h = h[1:end] if end > 1 else ""
+        elif h.count(":") == 1:
+            h = h.split(":", 1)[0].strip()
+    if not h or len(h) > 253 or any(ch.isspace() or ord(ch) < 0x20 for ch in h):
+        return ""
     return h
 
 
@@ -132,6 +149,7 @@ async def _default_grace_http(
     port: int = 80,
 ) -> dict[str, Any] | None:
     """Send a direct HTTP/1.1 JSON request to Grace without proxy interference."""
+    host = _normalize_grace_host(host)
     if not host:
         return None
     body_bytes = json.dumps(payload).encode("utf-8") if payload is not None else b""
@@ -166,7 +184,17 @@ async def _default_grace_http(
         if content_length is not None:
             resp_body = await asyncio.wait_for(reader.readexactly(content_length), timeout=timeout)
         else:
-            resp_body = await asyncio.wait_for(reader.read(), timeout=timeout)
+            chunks: list[bytes] = []
+            total = 0
+            while total <= 65536:
+                chunk = await asyncio.wait_for(reader.read(4096), timeout=timeout)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > 65536:
+                    return None
+                chunks.append(chunk)
+            resp_body = b"".join(chunks)
     except Exception:
         return None
     finally:
@@ -215,9 +243,10 @@ class RelayServer:
 
         self.active_websocket: ServerConnection | None = None
         self.active_music: MusicController | None = None
-        self.grace_ip: str = os.getenv("GRACE_IP", "").strip()
+        self.grace_ip: str = _normalize_grace_host(os.getenv("GRACE_IP", ""))
         self.grace_http_online: bool = False
         self.last_stat: dict[str, Any] | None = None
+        self.last_ota: dict[str, Any] | None = None
         self.last_perf: dict[str, Any] = {}
         self.perf_history: list[dict[str, Any]] = []
         self.recent_events: list[dict[str, Any]] = []
@@ -280,8 +309,8 @@ class RelayServer:
 
     def persist_music_oauth_client(self, service: str, client_id: str, client_secret: str) -> None:
         updates: dict[str, str] = {}
-        cid = client_id.strip()
-        csec = client_secret.strip()
+        cid = _sanitize_env_value(client_id)
+        csec = _sanitize_env_value(client_secret)
         if service == "ytmusic":
             if cid:
                 updates["YTMUSIC_CLIENT_ID"] = cid
@@ -299,23 +328,36 @@ class RelayServer:
 
     def update_config(self, updates: dict[str, Any]) -> dict[str, Any]:
         env_updates: dict[str, str] = {}
-        provider = str(updates.get("ai_provider", "")).strip().lower()
+        provider = _sanitize_env_value(str(updates.get("ai_provider", ""))).lower()
+        prev_provider = resolve_provider_name(self._provider_name)
         if provider:
             env_updates["AI_PROVIDER"] = provider
 
+        base_url_changed = False
         if "ai_base_url" in updates:
-            env_updates["AI_BASE_URL"] = str(updates["ai_base_url"]).strip()
+            burl = _sanitize_env_value(str(updates["ai_base_url"]))
+            if burl:
+                parsed_burl = urllib.parse.urlparse(burl)
+                if parsed_burl.scheme.lower() not in ("http", "https") or not parsed_burl.netloc:
+                    raise ValueError(f"Invalid ai_base_url: {burl!r}")
+            prev_burl = os.getenv("AI_BASE_URL", "").strip()
+            if burl != prev_burl:
+                base_url_changed = True
+            env_updates["AI_BASE_URL"] = burl
 
-        if "ai_model" in updates and str(updates["ai_model"]).strip():
-            model = str(updates["ai_model"]).strip()
+        model_val = _sanitize_env_value(str(updates["ai_model"])) if "ai_model" in updates else ""
+        if model_val:
+            model = model_val
             env_updates["AI_MODEL"] = model
-            active_prov = provider or resolve_provider_name(self._provider_name)
+            active_prov = provider or prev_provider
             if active_prov == "gemini_live":
                 env_updates["GEMINI_LIVE_MODEL"] = model
             elif active_prov == "openai_realtime":
                 env_updates["OPENAI_REALTIME_MODEL"] = model
             elif active_prov == "anthropic":
                 env_updates["ANTHROPIC_MODEL"] = model
+        elif provider and provider != prev_provider and "ai_model" in updates:
+            env_updates["AI_MODEL"] = ""
 
         if "music_default_output" in updates and updates["music_default_output"] in ("robot", "pc"):
             out_mode = str(updates["music_default_output"])
@@ -338,7 +380,9 @@ class RelayServer:
                     self.active_music.cookies_browser = browser
 
         if "music_cookies_file" in updates:
-            cfile = str(updates["music_cookies_file"]).strip()
+            cfile = _sanitize_env_value(str(updates["music_cookies_file"]))
+            if cfile.startswith("\\\\") or cfile.startswith("//"):
+                raise ValueError("UNC network paths are not allowed for music_cookies_file")
             env_updates["YTDLP_COOKIES_FILE"] = cfile
             if self.active_music is not None:
                 self.active_music.cookies_file = cfile
@@ -354,14 +398,14 @@ class RelayServer:
             self.wake_word.enabled = ww_on
             env_updates["WAKE_WORD_ENABLED"] = "true" if ww_on else "false"
 
-        if "wake_word_phrase" in updates and str(updates["wake_word_phrase"]).strip():
-            phrase = str(updates["wake_word_phrase"]).strip()[:48]
+        if "wake_word_phrase" in updates and _sanitize_env_value(str(updates["wake_word_phrase"])):
+            phrase = _sanitize_env_value(str(updates["wake_word_phrase"]))[:48]
             self.wake_word.phrase = phrase
             env_updates["WAKE_WORD_PHRASE"] = phrase
 
-        api_key = str(updates.get("api_key", "")).strip()
+        api_key = _sanitize_env_value(str(updates.get("api_key", "")))
         if api_key:
-            active_prov = provider or resolve_provider_name(self._provider_name)
+            active_prov = provider or prev_provider
             env_updates["AI_API_KEY"] = api_key
             if active_prov == "gemini_live":
                 env_updates["GEMINI_API_KEY"] = api_key
@@ -369,6 +413,10 @@ class RelayServer:
                 env_updates["OPENAI_API_KEY"] = api_key
             elif active_prov == "anthropic":
                 env_updates["ANTHROPIC_API_KEY"] = api_key
+        elif base_url_changed:
+            # Clear stored API keys if base URL changed without supplying a new key
+            env_updates["AI_API_KEY"] = ""
+            env_updates["OPENAI_API_KEY"] = ""
 
         for k, v in env_updates.items():
             os.environ[k] = v
@@ -574,7 +622,7 @@ class RelayServer:
                 except websockets.ConnectionClosed:
                     self.active_websocket = None
                     break
-        if temp_music and self.active_websocket is None:
+        if temp_music:
             await music.stop_robot_stream()
         return result
 
@@ -683,7 +731,6 @@ class RelayServer:
         finally:
             if self.active_websocket is websocket:
                 self.active_websocket = None
-            self.active_music = None
 
     async def _bridge_session(
         self,
@@ -734,13 +781,22 @@ class RelayServer:
                     await send_pcm_frame(event.data)
                 elif isinstance(event, ToolCallEvent):
                     if event.name == "control_music":
-                        result, cmds = await music.handle_tool_call(event.args, self.next_seq)
+                        try:
+                            result, cmds = await music.handle_tool_call(event.args, self.next_seq)
+                        except (ValueError, TypeError) as err:
+                            await ai_session.send_tool_response(event.call_id, event.name, {"status": "error", "error": str(err)})
+                            continue
                         for cmd in cmds:
+                            if cmd.get("op") == "emote" and cmd.get("val"):
+                                self.current_mood = str(cmd["val"])
                             await websocket.send(json.dumps(cmd))
                         await ai_session.send_tool_response(event.call_id, event.name, result)
                         continue
                     if event.name in GRACE_DEVICE_TOOLS:
-                        result = await self.handle_grace_device_tool(event.name, event.args)
+                        try:
+                            result = await self.handle_grace_device_tool(event.name, event.args)
+                        except (ValueError, TypeError) as err:
+                            result = {"ok": False, "error": str(err)}
                         await ai_session.send_tool_response(event.call_id, event.name, result)
                         continue
                     try:
@@ -756,7 +812,7 @@ class RelayServer:
                         await ai_session.send_tool_response(
                             event.call_id, event.name, {"status": "ok", "dispatched": len(cmds)}
                         )
-                    except ValueError as err:
+                    except (ValueError, TypeError) as err:
                         await ai_session.send_tool_response(
                             event.call_id, event.name, {"status": "error", "error": str(err)}
                         )
@@ -787,6 +843,8 @@ class RelayServer:
                     raise exc
         finally:
             await music.stop()
+            if self.active_music is music:
+                self.active_music = None
 
     async def _fallback_loop(self, websocket: ServerConnection) -> None:
         await self._fallback_handler({"type": "session_unavailable", "seq": self.next_seq()})
@@ -807,22 +865,25 @@ class RelayServer:
             pass
 
 
-async def run_server(host: str = "0.0.0.0", port: int = 8765, web_port: int = 8080) -> None:
+async def run_server(host: str = "0.0.0.0", port: int = 8765, web_port: int = 8080, web_host: str = "127.0.0.1") -> None:
     relay = RelayServer(ws_port=port)
-    web_srv = await start_web_dashboard(relay, host, web_port)
+    web_srv = await start_web_dashboard(relay, web_host, web_port)
 
     async def _http_poll_loop() -> None:
         if relay.grace_ip:
             await relay.connect_grace(relay.grace_ip)
         while True:
             await asyncio.sleep(2.5)
-            await relay.poll_grace_http_once()
+            try:
+                await relay.poll_grace_http_once()
+            except Exception as exc:
+                logger.warning("Grace HTTP poll error: %s", exc)
 
     poll_task = asyncio.create_task(_http_poll_loop())
     try:
         async with web_srv, serve(relay.handle_client, host, port):
             logger.info("Grace WebSocket relay on ws://%s:%d", host, port)
-            logger.info("Grace Companion Dashboard on http://%s:%d", host, web_port)
+            logger.info("Grace Companion Dashboard on http://%s:%d", web_host, web_port)
             await asyncio.Future()
     finally:
         poll_task.cancel()
@@ -835,6 +896,7 @@ async def run_server(host: str = "0.0.0.0", port: int = 8765, web_port: int = 80
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     host = os.getenv("RELAY_HOST", "0.0.0.0")
+    web_host = os.getenv("RELAY_WEB_HOST", "127.0.0.1")
     port = int(os.getenv("RELAY_PORT", "8765"))
     web_port = int(os.getenv("RELAY_WEB_PORT", "8080"))
-    asyncio.run(run_server(host, port, web_port))
+    asyncio.run(run_server(host, port, web_port, web_host))

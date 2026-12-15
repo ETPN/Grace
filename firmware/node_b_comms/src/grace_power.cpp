@@ -6,9 +6,16 @@
 #include <ArduinoJson.h>
 #include <Preferences.h>
 #include <WiFi.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 #include <math.h>
 
 namespace {
+
+SemaphoreHandle_t pwr_mutex = nullptr;
+void ensure_pwr_mutex() {
+    if (!pwr_mutex) pwr_mutex = xSemaphoreCreateRecursiveMutex();
+}
 
 constexpr const char* PWR_NS = "grace_pwr";
 constexpr const char* PWR_KEY_PROF = "prof";
@@ -176,7 +183,12 @@ float sample_local_vbat() {
 }  // namespace
 
 void grace_power_init() {
-    if (initialized) return;
+    ensure_pwr_mutex();
+    if (pwr_mutex) xSemaphoreTakeRecursive(pwr_mutex, portMAX_DELAY);
+    if (initialized) {
+        if (pwr_mutex) xSemaphoreGiveRecursive(pwr_mutex);
+        return;
+    }
     initialized = true;
 
 #ifdef VBAT_ADC_PIN
@@ -202,10 +214,12 @@ void grace_power_init() {
     local_eyes_set_desk_clock(desk_clock_enabled);
     apply_hardware_state(true);
     last_eval_ms = millis();
+    if (pwr_mutex) xSemaphoreGiveRecursive(pwr_mutex);
 }
 
 void grace_power_loop() {
     if (!initialized) grace_power_init();
+    if (pwr_mutex && xSemaphoreTakeRecursive(pwr_mutex, pdMS_TO_TICKS(20)) != pdTRUE) return;
     uint32_t now = millis();
 #ifdef VBAT_ADC_PIN
     if ((last_node_a_vbat_ms == 0 || (now - last_node_a_vbat_ms) >= 10000U) &&
@@ -215,9 +229,13 @@ void grace_power_loop() {
         apply_battery_reading(v, (v > 0.5f) ? "local" : "usb");
     }
 #endif
-    if (now - last_eval_ms < 500U) return;
+    if (now - last_eval_ms < 500U) {
+        if (pwr_mutex) xSemaphoreGiveRecursive(pwr_mutex);
+        return;
+    }
     last_eval_ms = now;
     apply_hardware_state(false);
+    if (pwr_mutex) xSemaphoreGiveRecursive(pwr_mutex);
 }
 
 bool grace_power_set_profile(const String& profile) {
@@ -225,6 +243,7 @@ bool grace_power_set_profile(const String& profile) {
     if (profile != "performance" && profile != "balanced" && profile != "battery_saver") {
         return false;
     }
+    if (pwr_mutex) xSemaphoreTakeRecursive(pwr_mutex, portMAX_DELAY);
     user_profile = profile;
     Preferences prefs;
     if (prefs.begin(PWR_NS, false)) {
@@ -232,11 +251,13 @@ bool grace_power_set_profile(const String& profile) {
         prefs.end();
     }
     apply_hardware_state(false);
+    if (pwr_mutex) xSemaphoreGiveRecursive(pwr_mutex);
     return true;
 }
 
 void grace_power_set_auto_saver(bool enabled) {
     if (!initialized) grace_power_init();
+    if (pwr_mutex) xSemaphoreTakeRecursive(pwr_mutex, portMAX_DELAY);
     auto_saver_enabled = enabled;
     if (!auto_saver_enabled) {
         auto_saver_active = false;
@@ -249,16 +270,19 @@ void grace_power_set_auto_saver(bool enabled) {
         prefs.end();
     }
     apply_hardware_state(false);
+    if (pwr_mutex) xSemaphoreGiveRecursive(pwr_mutex);
 }
 
 void grace_power_update_vbat(float vbat) {
     if (!initialized) grace_power_init();
+    if (pwr_mutex && xSemaphoreTakeRecursive(pwr_mutex, pdMS_TO_TICKS(50)) != pdTRUE) return;
     if (vbat > 0.5f) {
         last_node_a_vbat_ms = millis();
         apply_battery_reading(vbat, "node_a");
     } else if (vbat_source == "node_a") {
         apply_battery_reading(0.0f, "usb");
     }
+    if (pwr_mutex) xSemaphoreGiveRecursive(pwr_mutex);
 }
 
 bool grace_power_set_reading_speed(const String& spd) {
@@ -300,29 +324,57 @@ String grace_display_json() {
     return out;
 }
 
-String grace_power_get_profile() { return user_profile; }
-String grace_power_get_effective_profile() { return effective_profile_name(); }
+String grace_power_get_profile() {
+    ensure_pwr_mutex();
+    String out = "balanced";
+    if (pwr_mutex && xSemaphoreTakeRecursive(pwr_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+        out = user_profile;
+        xSemaphoreGiveRecursive(pwr_mutex);
+    }
+    return out;
+}
+String grace_power_get_effective_profile() {
+    ensure_pwr_mutex();
+    String out = "balanced";
+    if (pwr_mutex && xSemaphoreTakeRecursive(pwr_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+        out = effective_profile_name();
+        xSemaphoreGiveRecursive(pwr_mutex);
+    }
+    return out;
+}
 bool grace_power_get_auto_saver() { return auto_saver_enabled; }
 bool grace_power_is_auto_saver_active() { return auto_saver_active; }
 int grace_power_get_battery_pct() { return last_batt_pct; }
 float grace_power_get_vbat() { return last_vbat_seen; }
-String grace_power_get_vbat_source() { return vbat_source; }
+String grace_power_get_vbat_source() {
+    ensure_pwr_mutex();
+    String out = "usb";
+    if (pwr_mutex && xSemaphoreTakeRecursive(pwr_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+        out = vbat_source;
+        xSemaphoreGiveRecursive(pwr_mutex);
+    }
+    return out;
+}
 float grace_power_get_wifi_tx_dbm() { return current_tx_dbm; }
 bool grace_power_get_wifi_sleep() { return current_wifi_sleep; }
 
 String grace_power_json() {
+    ensure_pwr_mutex();
     JsonDocument doc;
-    doc["profile"] = user_profile;
-    doc["effective_profile"] = effective_profile_name();
-    doc["auto_battery_saver"] = auto_saver_enabled;
-    doc["auto_saver_active"] = auto_saver_active;
-    doc["battery_pct"] = last_batt_pct;
-    doc["vbat"] = roundf(last_vbat_seen * 100.0f) / 100.0f;
-    doc["vbat_source"] = vbat_source;
-    doc["cpu_mhz"] = ESP.getCpuFreqMHz();
-    doc["backlight_pct"] = local_eyes_get_backlight_pct();
-    doc["wifi_tx_dbm"] = current_tx_dbm;
-    doc["wifi_sleep"] = current_wifi_sleep;
+    if (pwr_mutex && xSemaphoreTakeRecursive(pwr_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+        doc["profile"] = user_profile;
+        doc["effective_profile"] = effective_profile_name();
+        doc["auto_battery_saver"] = auto_saver_enabled;
+        doc["auto_saver_active"] = auto_saver_active;
+        doc["battery_pct"] = last_batt_pct;
+        doc["vbat"] = roundf(last_vbat_seen * 100.0f) / 100.0f;
+        doc["vbat_source"] = vbat_source;
+        doc["cpu_mhz"] = ESP.getCpuFreqMHz();
+        doc["backlight_pct"] = local_eyes_get_backlight_pct();
+        doc["wifi_tx_dbm"] = current_tx_dbm;
+        doc["wifi_sleep"] = current_wifi_sleep;
+        xSemaphoreGiveRecursive(pwr_mutex);
+    }
     String out;
     serializeJson(doc, out);
     return out;

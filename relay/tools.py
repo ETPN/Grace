@@ -154,7 +154,7 @@ CANONICAL_TOOLS: list[dict[str, Any]] = [
                         "spotify",
                         "pandora",
                         "radio",
-                        "pc",
+                        "bluetooth",
                     ],
                 },
                 "output": {

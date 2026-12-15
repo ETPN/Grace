@@ -143,7 +143,7 @@ void setup() {
 
     const DeviceConfig& cfg = setup_portal_config();
     if (setup_portal_sta_connected()) {
-        if (!cfg.relay_host.isEmpty()) {
+        if (cfg.conn_mode == "relay" && !cfg.relay_host.isEmpty()) {
             ws_client_init(cfg.relay_host.c_str(), cfg.relay_port, RELAY_PATH);
         }
         if (cfg.conn_mode == "direct" || grace_voice_is_hybrid_ready()) {
@@ -152,7 +152,7 @@ void setup() {
     }
 
 #if !defined(AUDIO_ENABLED) || AUDIO_ENABLED
-    xTaskCreatePinnedToCore(task_audio_tx,  "task_audio_tx",  4096, nullptr, 3, nullptr, 1);
+    xTaskCreatePinnedToCore(task_audio_tx,  "task_audio_tx",  8192, nullptr, 3, nullptr, 1);
 #endif
 #if !defined(CAMERA_ENABLED) || CAMERA_ENABLED
     xTaskCreatePinnedToCore(task_camera_tx, "task_camera_tx", 4096, nullptr, 2, nullptr, 1);
@@ -160,7 +160,7 @@ void setup() {
 #if defined(LOCAL_EYES_ENABLED) && LOCAL_EYES_ENABLED
     xTaskCreatePinnedToCore(task_local_eyes, "task_local_eyes", 6144, nullptr, 3, nullptr, 1);
 #endif
-    xTaskCreatePinnedToCore(task_uart_rx,   "task_uart_rx",   4096, nullptr, 3, nullptr, 0);
+    xTaskCreatePinnedToCore(task_uart_rx,   "task_uart_rx",   8192, nullptr, 3, nullptr, 0);
     xTaskCreatePinnedToCore(task_net_loop,  "task_net_loop", 16384, nullptr, 1, nullptr, 0);
 }
 

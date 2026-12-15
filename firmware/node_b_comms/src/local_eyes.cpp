@@ -755,7 +755,12 @@ void local_eyes_set_color_hex(const char* hex_str) {
 
 void local_eyes_show_text(const char* text, uint32_t duration_ms) {
     if (!text || text[0] == '\0') return;
-    char clean[484];
+    static SemaphoreHandle_t text_buf_mutex = xSemaphoreCreateMutex();
+    static char clean[484];
+    static char pages[MAX_CAP_PAGES][CAP_PAGE_BUF];
+    static uint32_t durs[MAX_CAP_PAGES];
+    if (!text_buf_mutex || xSemaphoreTake(text_buf_mutex, pdMS_TO_TICKS(50)) != pdTRUE) return;
+
     size_t clen = 0;
     bool prev_space = true;
     for (size_t i = 0; clen < 480 && text[i] != '\0'; ++i) {
@@ -773,11 +778,12 @@ void local_eyes_show_text(const char* text, uint32_t duration_ms) {
     }
     while (clen > 0 && clean[clen - 1] == ' ') clen--;
     clean[clen] = '\0';
-    if (clen == 0) return;
+    if (clen == 0) {
+        xSemaphoreGive(text_buf_mutex);
+        return;
+    }
 
     const size_t max_chars = (DISP_W < 200) ? 39U : 54U;
-    char pages[MAX_CAP_PAGES][CAP_PAGE_BUF];
-    uint32_t durs[MAX_CAP_PAGES];
     uint8_t count = 0;
     size_t pos = 0;
 
@@ -825,7 +831,10 @@ void local_eyes_show_text(const char* text, uint32_t duration_ms) {
         count++;
         pos += advance;
     }
-    if (count == 0) return;
+    if (count == 0) {
+        xSemaphoreGive(text_buf_mutex);
+        return;
+    }
     durs[count - 1] += 1000U;
 
     uint32_t total_auto_ms = 0;
@@ -853,8 +862,10 @@ void local_eyes_show_text(const char* text, uint32_t duration_ms) {
     if (target_mood == LocalMood::NEUTRAL) {
         target_mood = LocalMood::SPEAKING;
         mood_expire_ms = now + min(total_dur, static_cast<uint32_t>(5000U));
+        if (mood_expire_ms == 0) mood_expire_ms = 1;
     }
     portEXIT_CRITICAL(&mood_mux);
+    xSemaphoreGive(text_buf_mutex);
 }
 
 void local_eyes_handle_json(const char* line, size_t len) {
@@ -946,9 +957,10 @@ void local_eyes_update() {
     }
     caption_lift = lerp_f(caption_lift, caption_active ? 1.0f : 0.0f, 0.22f);
 
+    uint32_t idle_elapsed = (now >= interacted_at) ? (now - interacted_at) : 0U;
     bool show_glance = desk_clock_enabled && !caption_active &&
                        (mood == LocalMood::NEUTRAL) && !has_expire &&
-                       ((now - interacted_at) >= 15000U);
+                       (idle_elapsed >= 15000U);
     if (glance_label) {
         if (!show_glance) {
             lv_obj_add_flag(glance_label, LV_OBJ_FLAG_HIDDEN);
@@ -1041,7 +1053,7 @@ void local_eyes_update() {
     bool is_bored = false;
 
     if (mood == LocalMood::NEUTRAL && !has_expire) {
-        uint32_t idle_ms = now - interacted_at;
+        uint32_t idle_ms = (now >= interacted_at) ? (now - interacted_at) : 0U;
         if (idle_ms < 25000U) {
             idle_phase = IdlePhase::AWAKE;
             next_idle_event_ms = interacted_at + 26000U;
